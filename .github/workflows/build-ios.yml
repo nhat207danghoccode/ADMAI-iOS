@@ -1,142 +1,56 @@
-name: Build ADMAI iOS IPA
+name: Build VNKeyboard IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 jobs:
-  build-ios:
+  build:
     runs-on: macos-15
-
     steps:
-      # 1. Lấy source code
       - name: Checkout
         uses: actions/checkout@v4
 
-      # 2. Cài Node
-      # KHÔNG dùng cache npm vì project không có package-lock.json
-      - name: Setup Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
+      - name: Install XcodeGen
+        run: brew install xcodegen
 
-      # 3. Kiểm tra source
-      - name: Check project
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned app (app + keyboard extension)
         run: |
-          echo "=== Current directory ==="
-          pwd
-          echo "=== Files ==="
-          ls -la
-
-      # 4. Tạo package.json tối thiểu nếu project chưa có
-      - name: Prepare npm project
-        run: |
-          if [ ! -f package.json ]; then
-            npm init -y
-          fi
-
-      # 5. Cài Capacitor
-      - name: Install Capacitor
-        run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/ios --no-audit --no-fund
-
-      # 6. Đảm bảo có web directory
-      - name: Prepare web files
-        run: |
-          mkdir -p www
-
-          if [ -f index.html ]; then
-            cp -R ./*.html www/ 2>/dev/null || true
-            cp -R ./ai.js www/ 2>/dev/null || true
-            cp -R ./ai.css www/ 2>/dev/null || true
-            cp -R ./api.txt www/ 2>/dev/null || true
-            cp -R ./apitts.txt www/ 2>/dev/null || true
-            cp -R ./gif.gif www/ 2>/dev/null || true
-            cp -R ./fb.jpg www/ 2>/dev/null || true
-            cp -R ./tt.jpg www/ 2>/dev/null || true
-            cp -R ./callai.png www/ 2>/dev/null || true
-          fi
-
-          echo "=== WWW ==="
-          find www -maxdepth 2 -type f | sort
-
-      # 7. Tạo capacitor.config.json
-      - name: Create Capacitor config
-        run: |
-          cat > capacitor.config.json <<'EOF'
-          {
-            "appId": "com.admai.app",
-            "appName": "ADMAI",
-            "webDir": "www",
-            "bundledWebRuntime": false
-          }
-          EOF
-
-      # 8. Tạo iOS project
-      - name: Add iOS platform
-        run: |
-          if [ ! -d ios ]; then
-            npx cap add ios
-          fi
-
-      # 9. Đồng bộ web → iOS
-      - name: Sync Capacitor
-        run: |
-          npx cap sync ios
-
-      # 10. Kiểm tra Xcode
-      - name: Check Xcode
-        run: |
-          xcodebuild -version
-          echo "=== iOS project ==="
-          find ios -maxdepth 3 -type f | head -100
-
-      # 11. Build unsigned .app
-      # Không cần Apple Developer account ở bước này
-      - name: Build unsigned iOS app
-        run: |
+          set -o pipefail
           xcodebuild \
-            -workspace ios/App/App.xcworkspace \
-            -scheme App \
+            -project VNKeyboard.xcodeproj \
+            -scheme VNKeyboard \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" \
+            clean build | tail -n 80
 
-      # 12. Tìm App.app
-      - name: Locate App
+      - name: Package unsigned IPA
         run: |
-          echo "=== Searching for App.app ==="
-          find build -type d -name "*.app" -print
-
-      # 13. Đóng thành IPA
-      - name: Package IPA
-        run: |
-          APP_PATH=$(find build -type d -name "App.app" | head -1)
-
-          if [ -z "$APP_PATH" ]; then
-            echo "ERROR: App.app not found!"
-            exit 1
-          fi
-
-          echo "Using: $APP_PATH"
-
+          APP="build/Build/Products/Release-iphoneos/VNKeyboard.app"
+          test -d "$APP" || { echo "App not found"; find build -name "*.app"; exit 1; }
+          echo "=== Extensions inside app ==="
+          ls "$APP/PlugIns" || { echo "Keyboard extension missing!"; exit 1; }
           rm -rf Payload
-          mkdir -p Payload
+          mkdir Payload
+          cp -R "$APP" Payload/
+          /usr/bin/zip -qry VNKeyboard-unsigned.ipa Payload
+          ls -lh VNKeyboard-unsigned.ipa
 
-          cp -R "$APP_PATH" Payload/ADMAI.app
-
-          /usr/bin/zip -qry ADMAI-unsigned.ipa Payload
-
-          echo "=== IPA created ==="
-          ls -lh ADMAI-unsigned.ipa
-
-      # 14. Upload IPA lên GitHub Actions
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ADMAI-unsigned-ipa
-          path: ADMAI-unsigned.ipa
+          name: VNKeyboard-unsigned-ipa
+          path: VNKeyboard-unsigned.ipa
           if-no-files-found: error
-          retention-days: 7
