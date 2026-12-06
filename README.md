@@ -1,5 +1,7 @@
 # VN Keyboard iOS — build thẳng bằng GitHub Actions
 
+Tạo bởi **Nhaatj2007**.
+
 Bàn phím tiếng Việt (Telex) cho iOS, có gợi ý từ khóa custom và lưu lịch sử copy.
 Không cần Mac: GitHub Actions (macOS runner) build ra `VNKeyboard-unsigned.ipa`, rồi ký/cài bằng Sideloadly trên Windows.
 
@@ -18,14 +20,15 @@ Workflow dùng XcodeGen đọc `project.yml` để tạo project Xcode (app + ke
 5. Apple ID miễn phí: app hết hạn sau 7 ngày, cần ký lại. Không đưa Apple ID vào GitHub.
 
 ## Dùng
-- Telex: aa=â, aw=ă, ee=ê, oo=ô, ow=ơ, uw=ư, dd=đ; dấu s f r x j, z xóa dấu.
-- 📋 lưu nội dung đang copy; khi không gõ, thanh gợi ý hiện lịch sử copy, chạm để dán.
-- ⭐ bôi đen chữ rồi bấm để lưu thành từ khóa. Gõ tắt là chữ cái đầu mỗi từ (số điện thoại → `sdt`) sẽ hiện gợi ý.
+- Telex: aa=â, aw=ă, ee=ê, oo=ô, ow=ơ, w=ư (bấm w đứng một mình hoặc uw đều ra ư), dd=đ; dấu s f r x j, z xóa dấu.
+- Nút clipboard lưu nội dung đang copy; khi không gõ, thanh gợi ý hiện lịch sử copy, chạm để dán.
+- Nút ngôi sao: bôi đen chữ rồi bấm để lưu thành từ khóa. Gõ tắt là chữ cái đầu mỗi từ (số điện thoại → `sdt`) sẽ hiện gợi ý.
 - Giữ một gợi ý để xóa.
 
 ## Cấu trúc
 - `project.yml` — định nghĩa 2 target (app + keyboard extension)
-- `App/` — app chứa, chỉ có hướng dẫn cài và ô thử gõ
+- `App/` — app chứa (hướng dẫn cài, ô thử gõ, icon)
+- `Assets/icon.svg` — icon dạng SVG gốc
 - `Keyboard/` — `KeyboardViewController.swift`, `Telex.swift`, `Store.swift`
 - `.github/workflows/build-ios.yml` — workflow build IPA
 
