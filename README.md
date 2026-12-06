@@ -27,16 +27,20 @@ Workflow dùng XcodeGen đọc `project.yml` để tạo project Xcode (app + ke
 
 ### Tính năng mới
 - **Sửa lỗi Telex**: `muaw` / `cuaw` / `chuaw` giờ ra `mưa` / `cưa` / `chưa` (trước đây ra `muă`). `quaw` vẫn ra `quă`.
-- **Bảng 😀** (nút cạnh quả địa cầu), thanh dưới có 6 mục:
+- **Bảng 😀** (nút cạnh quả địa cầu), thanh dưới có 8 mục:
   - 😀 Emoji, 10 nhóm + mục "Gần đây" (tự lưu).
   - Ω Ký tự đặc biệt: sao/hoa, mũi tên, toán & số mũ, tiền tệ, số khoanh, ngoặc/dấu câu, khung/hình...
   - ツ Kaomoji (mặt cười chữ).
   - 🖼️ Sticker: chạm để copy ảnh PNG nền trong suốt, rồi giữ ô chat → Dán. Cần Full Access.
-  - Aa Phông chữ: 𝐃ậ𝐦, 𝑁𝑔ℎ𝑖ê𝑛𝑔, viết tay, gothic, tròn, vuông, toàn chiều rộng, chữ hoa nhỏ, lật ngược, gạch ngang/gạch chân... Bôi đen chữ rồi chọn; nếu không bôi đen thì đổi dòng đang gõ. "Về chữ thường" để hoàn tác.
+  - Aa Phông chữ: 𝐃ậ𝐦, 𝑁𝑔ℎ𝑖ê𝑛𝑔, viết tay, gothic, tròn, vuông, toàn chiều rộng, chữ hoa nhỏ, lật ngược, gạch ngang/gạch chân... Bôi đen chữ rồi chọn; nếu không bôi đen thì đổi dòng đang gõ. "Về chữ gốc" để hoàn tác.
+  - 🌐 Dịch: tự phát hiện ngôn ngữ (offline bằng NaturalLanguage, xác nhận lại bằng server). "Tự động" = Việt → Anh, ngôn ngữ khác → Việt; hoặc chọn 1 trong 22 ngôn ngữ. Nguồn dịch: chữ bôi đen, nếu không có thì dòng đang gõ, nếu trống thì clipboard. Nút Thay thế / Thêm dưới / Copy. Cần Full Access + mạng.
+  - 🎨 Giao diện: 10 mẫu, chỉnh màu nền/phím/phím chức năng/chữ/nhấn/viền, độ dày viền, bo góc, độ đặc của phím, ảnh nền (copy ảnh rồi bấm "Dán ảnh nền", chỉnh độ tối). Lưu trong bàn phím.
   - ⚙️ Cài đặt: rung phím, tự viết hoa, bấm cách 2 lần = dấu chấm, bật/tắt Telex.
+- Vuốt ngang trên phím cách để dời con trỏ.
+- Aa có thêm: IN HOA, in thường, Viết Hoa Chữ Đầu, Bỏ dấu tiếng Việt.
 - Nút **VI/EN** trên thanh gợi ý: tắt Telex để gõ tiếng Anh.
 - Shift bấm 2 lần = Caps Lock; tự viết hoa đầu câu; trang ký hiệu thứ 2 (`#+=`).
-- Cấu trúc thêm: `Library.swift` (dữ liệu emoji/ký tự/sticker), `PickerPanel.swift` (bảng chọn), `FancyText.swift` + `FancyTextData.swift` (đổi phông).
+- Cấu trúc thêm: `Library.swift` (dữ liệu emoji/ký tự/sticker), `PickerPanel.swift` (bảng chọn), `FancyText.swift` + `FancyTextData.swift` (đổi phông), `Translator.swift` + `TranslateView.swift` (dịch), `ThemeStore.swift` + `ThemeEditorView.swift` (giao diện).
 
 ## Cấu trúc
 - `project.yml` — định nghĩa 2 target (app + keyboard extension)
