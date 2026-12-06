@@ -23,6 +23,15 @@ struct ContentView: View {
                     Label("Bôi đen chữ rồi bấm ngôi sao để lưu từ khóa (gõ tắt = chữ cái đầu mỗi từ)", systemImage: "star.fill")
                     Label("Giữ một gợi ý để xóa", systemImage: "trash")
                 }
+                Section(header: Text("Tính năng mới")) {
+                    Label("Nút 😀 cạnh quả địa cầu: mở bảng Emoji (có mục \"Gần đây\"), Ω ký tự đặc biệt, ツ kaomoji, 🖼️ sticker, Aa đổi phông chữ, ⚙️ cài đặt", systemImage: "face.smiling")
+                    Label("Sticker: chạm để copy ảnh sticker, rồi giữ ô chat → Dán (cần Cho phép truy cập đầy đủ)", systemImage: "photo")
+                    Label("Aa: bôi đen chữ (hoặc cứ gõ xong dòng) rồi chọn kiểu 𝐃ậ𝐦, 𝓥𝓲ế𝓽 𝓽𝓪𝔂, ⓣⓡòⓝ, g̶ạ̶c̶h̶ ̶n̶g̶a̶n̶g̶ ...", systemImage: "textformat.alt")
+                    Label("Nút VI/EN trên thanh gợi ý: bật/tắt Telex để gõ tiếng Anh", systemImage: "globe")
+                    Label("Bấm shift 2 lần = Caps Lock · tự viết hoa đầu câu · bấm cách 2 lần = dấu chấm", systemImage: "shift")
+                    Label("Trang số 123 có nút #+= để mở thêm ký hiệu [ ] { } # % ^ * € £ ¥ •", systemImage: "number")
+                    Label("Gõ mưa: mưa hoặc muaw đều ra \"mưa\"", systemImage: "cloud.rain")
+                }
                 Section(header: Text("Thử gõ")) {
                     TextField("Chạm vào đây rồi chuyển sang VN Keyboard", text: $test)
                 }
