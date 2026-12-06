@@ -66,9 +66,12 @@ final class KeyboardViewController: UIInputViewController {
         var label: String
         var text: String
         var addSpace: Bool
-        var symbol: String?
+        var icon: IconName?
         var onDelete: (() -> Void)?
     }
+
+    private let normalHeight: CGFloat = 276
+    private let translateHeight: CGFloat = 352     // ô dịch thay thanh gợi ý nên cao hơn
 
     // MARK: State
     private var raw = ""          // phím thô đang gõ (Telex)
@@ -77,23 +80,101 @@ final class KeyboardViewController: UIInputViewController {
     private var capsLock = false          // bấm shift 2 lần = Caps Lock
     private var numbers = false
     private var symbolPage = false        // trang ký hiệu thứ 2 (#+=)
-    private var toast: (text: String, symbol: String)?
+    private var toast: (text: String, icon: IconName)?
+    private var showingToast = false
+    private var lastRawEmpty = true
     private var lastEdit = Date.distantPast
     private var lastShiftTap = Date.distantPast
     private var lastSpaceTap = Date.distantPast
     private var spaceStreak = 0           // số lần bấm cách liên tiếp (để gõ 2 lần = dấu chấm)
+    private var shownShift: (Bool, Bool)? // trạng thái shift đang hiển thị trên phím
+    private var translateActive = false   // đang gõ vào ô dịch thay vì ô chat
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     // MARK: UI
     private let root = UIStackView()
-    private let suggestionStack = UIStackView()
-    private let keysStack = UIStackView()
-    private let panel = PickerPanel()
-    private var langChip: UIButton?
-    private var barView: UIView?
+    private let keysContainer = UIView()
+    private let strip = SuggestionStrip()
+    private var barView: UIStackView?
+    private var langChip: ChipButton?
+    private var clipChip: ChipButton?
+    private var starChip: ChipButton?
+    private var translateChip: ChipButton?
     private let bgImageView = UIImageView()
     private let dimView = UIView()
+    private var heightConstraint: NSLayoutConstraint!
     private var panAccum: CGFloat = 0
+
+    // Ba trang phím dựng lười (chỉ dựng khi cần), đổi trang chỉ ẩn/hiện
+    private var pages: [KeysPage?] = [nil, nil, nil]
+    private var letterKeys: [KeyButton] = []
+    private var letterChars: [String] = []
+    private var shiftKey: KeyButton?
+    private var spaceKeys: [KeyButton] = []
+
+    // Bảng emoji/phông/giao diện và ô dịch: chỉ tạo lần đầu mở → bàn phím hiện nhanh hơn
+    private var panelCreated = false
+    private var panelVisible = false
+    private lazy var panel: PickerPanel = {
+        panelCreated = true
+        let p = PickerPanel()
+        p.isHidden = true
+        p.onInsert = { [weak self] text in self?.typeOther(text) }
+        p.onSticker = { [weak self] sticker in self?.copySticker(sticker) }
+        p.onFont = { [weak self] style in self?.applyFont(style) }
+        p.onSettingChanged = { [weak self] _ in self?.settingsChanged() }
+        p.onBack = { [weak self] in self?.hidePanel() }
+        p.onTranslate = { [weak self] in self?.openTranslate() }
+        p.onDeleteDown = { [weak self] in self?.deleteDown() }
+        p.onDeleteUp = { [weak self] in self?.deleteUp() }
+        p.themeView.onChange = { [weak self] t in
+            ThemeStore.save(t)
+            self?.applyTheme()
+        }
+        p.themeView.onPasteImage = { [weak self] in self?.pasteBackgroundImage() }
+        p.themeView.onRemoveImage = { ThemeStore.removeImage() }
+        root.addArrangedSubview(p)
+        return p
+    }()
+
+    private var translateCreated = false
+    private lazy var translateView: TranslateView = {
+        translateCreated = true
+        let t = TranslateView()
+        t.isHidden = true
+        t.heightAnchor.constraint(equalToConstant: 116).isActive = true
+        t.onClose = { [weak self] in self?.closeTranslate() }
+        t.onInsert = { [weak self] result, prefill in
+            guard let self = self else { return }
+            self.lastEdit = Date()
+            if let p = prefill, p.kind == .line {
+                for _ in p.text { self.textDocumentProxy.deleteBackward() }
+            }
+            self.textDocumentProxy.insertText(result)      // chữ bôi đen sẽ bị thay bằng bản dịch
+            self.closeTranslate()
+        }
+        t.onAppend = { [weak self] original, result, prefill in
+            guard let self = self else { return }
+            self.lastEdit = Date()
+            if let p = prefill, p.kind == .line {
+                self.textDocumentProxy.insertText("\n" + result)
+            } else {
+                self.textDocumentProxy.insertText(original + "\n" + result)
+            }
+            self.closeTranslate()
+        }
+        t.onCopy = { [weak self] result in self?.copyText(result) }
+        t.onPaste = { [weak self] in
+            guard let self = self else { return nil }
+            guard self.hasFullAccess else {
+                self.notify("Cần bật Allow Full Access để dán", .alertCircle)
+                return nil
+            }
+            return UIPasteboard.general.string
+        }
+        root.insertArrangedSubview(t, at: 1)      // ngay dưới vị trí thanh gợi ý
+        return t
+    }()
 
     private let letterRows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
     private let numberRows = ["1234567890", "-/:;()₫&@\"", ".,?!'%+"]
@@ -128,47 +209,22 @@ final class KeyboardViewController: UIInputViewController {
             root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
             root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4)
         ])
-        let h = view.heightAnchor.constraint(equalToConstant: 276)
-        h.priority = UILayoutPriority(999)
-        h.isActive = true
+        heightConstraint = view.heightAnchor.constraint(equalToConstant: normalHeight)
+        heightConstraint.priority = UILayoutPriority(999)
+        heightConstraint.isActive = true
 
         buildSuggestionBar()
-        keysStack.axis = .vertical
-        keysStack.spacing = 8
-        keysStack.distribution = .fillEqually
-        root.addArrangedSubview(keysStack)
-
-        // Bảng emoji / ký tự / sticker / phông / cài đặt (ẩn cho tới khi mở)
-        panel.isHidden = true
-        panel.onInsert = { [weak self] text in self?.typeOther(text) }
-        panel.onSticker = { [weak self] sticker in self?.copySticker(sticker) }
-        panel.onFont = { [weak self] style in self?.applyFont(style) }
-        panel.onSettingChanged = { [weak self] _ in self?.settingsChanged() }
-        panel.onBack = { [weak self] in self?.hidePanel() }
-        panel.onDeleteDown = { [weak self] in self?.deleteDown() }
-        panel.onDeleteUp = { [weak self] in self?.deleteUp() }
-
-        // Dịch
-        panel.translateView.provideSource = { [weak self] in self?.translateSource() }
-        panel.translateView.onReplace = { [weak self] src, result in self?.translateReplace(src, result) }
-        panel.translateView.onAppend = { [weak self] src, result in self?.translateAppend(src, result) }
-        panel.translateView.onCopy = { [weak self] result in self?.copyText(result) }
-
-        // Chỉnh giao diện
-        panel.themeView.onChange = { [weak self] t in
-            ThemeStore.save(t)
-            self?.applyTheme()
-        }
-        panel.themeView.onPasteImage = { [weak self] in self?.pasteBackgroundImage() }
-        panel.themeView.onRemoveImage = { ThemeStore.removeImage() }
-        root.addArrangedSubview(panel)
+        keysContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
+        root.addArrangedSubview(keysContainer)
 
         haptic.prepare()
         applyTheme()
+        showPage()
         updateAutoShift()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
+        guard !translateActive else { return }
         // Bỏ qua thông báo do chính mình vừa chèn chữ (ngữ cảnh có thể chưa cập nhật kịp)
         if raw.isEmpty, Date().timeIntervalSince(lastEdit) > 0.4 { updateAutoShift() }
         guard Date().timeIntervalSince(lastEdit) > 0.4, !raw.isEmpty else { return }
@@ -179,213 +235,323 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // MARK: Suggestion bar
+    // MARK: - Đầu ra: ô chat hoặc ô dịch
+    private var ctxBefore: String {
+        translateActive ? translateView.text : (textDocumentProxy.documentContextBeforeInput ?? "")
+    }
+
+    private func outInsert(_ s: String) {
+        if translateActive { translateView.insert(s) } else { textDocumentProxy.insertText(s) }
+    }
+
+    private func outDelete() {
+        if translateActive { translateView.deleteBackward() } else { textDocumentProxy.deleteBackward() }
+    }
+
+    /// Xóa `n` ký tự rồi chèn `s` (một lần cập nhật cho ô dịch).
+    private func outEdit(delete n: Int, insert s: String) {
+        if translateActive {
+            translateView.edit(delete: n, insert: s)
+            return
+        }
+        for _ in 0..<max(n, 0) { textDocumentProxy.deleteBackward() }
+        if !s.isEmpty { textDocumentProxy.insertText(s) }
+    }
+
+    // MARK: - Thanh gợi ý
     private func buildSuggestionBar() {
-        barView?.removeFromSuperview()
-        suggestionStack.removeFromSuperview()
         let bar = UIStackView()
         bar.axis = .horizontal
         bar.spacing = 6
         bar.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
-        let clip = chip("", symbol: "doc.on.clipboard", tint: Theme.accent, onDelete: nil) { [weak self] in
-            self?.saveClipboard()
-        }
-        let star = chip("", symbol: "star.fill", tint: Theme.gold, onDelete: nil) { [weak self] in
-            self?.saveSelection()
-        }
-        let lang = chip(Store.shared.flag("telex") ? "VI" : "EN", symbol: nil, tint: Theme.accent, onDelete: nil) { [weak self] in
-            self?.toggleTelex()
-        }
-        langChip = lang
-        for b in [lang, clip, star] {
-            b.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        let lang = ChipButton()
+        lang.onTap = { [weak self] in self?.toggleTelex() }
+        let clip = ChipButton()
+        clip.onTap = { [weak self] in self?.saveClipboard() }
+        let star = ChipButton()
+        star.onTap = { [weak self] in self?.saveSelection() }
+        let tr = ChipButton()
+        tr.onTap = { [weak self] in self?.openTranslate() }
+        langChip = lang; clipChip = clip; starChip = star; translateChip = tr
+        for b in [lang, clip, star, tr] {
+            b.widthAnchor.constraint(equalToConstant: 44).isActive = true
             bar.addArrangedSubview(b)
         }
+        configureFixedChips()
 
-        let scroll = UIScrollView()
-        scroll.showsHorizontalScrollIndicator = false
-        suggestionStack.axis = .horizontal
-        suggestionStack.spacing = 6
-        suggestionStack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(suggestionStack)
-        NSLayoutConstraint.activate([
-            suggestionStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            suggestionStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            suggestionStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            suggestionStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            suggestionStack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
-        ])
-        bar.addArrangedSubview(scroll)
+        strip.onDeleted = { [weak self] in self?.updateSuggestions() }
+        bar.addArrangedSubview(strip)
         root.insertArrangedSubview(bar, at: 0)
         barView = bar
     }
 
+    private func configureFixedChips() {
+        langChip?.configure(title: Store.shared.flag("telex") ? "VI" : "EN", icon: nil, tint: Theme.accent)
+        clipChip?.configure(title: "", icon: .clipboard, tint: Theme.accent)
+        starChip?.configure(title: "", icon: .star, tint: Theme.gold)
+        translateChip?.configure(title: "", icon: .translate, tint: Theme.accent)
+    }
+
     private func updateSuggestions() {
-        suggestionStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard !translateActive else { return }
         var items: [Suggestion] = []
 
+        let hadToast = toast != nil
         if let t = toast {
-            items.append(Suggestion(label: t.text, text: "", addSpace: false, symbol: t.symbol, onDelete: nil))
+            items.append(Suggestion(label: t.text, text: "", addSpace: false, icon: t.icon, onDelete: nil))
             toast = nil
         }
+        showingToast = hadToast
 
         let store = Store.shared
         if raw.isEmpty {
             for c in store.clips.prefix(12) {
                 let short = String(c.replacingOccurrences(of: "\n", with: " ").prefix(20))
-                items.append(Suggestion(label: short, text: c, addSpace: false, symbol: "doc.on.doc",
+                items.append(Suggestion(label: short, text: c, addSpace: false, icon: .copy,
                                         onDelete: { store.removeClip(c) }))
             }
-            for (k, v) in store.words.sorted(by: { $0.key < $1.key }) {
-                items.append(Suggestion(label: k, text: v, addSpace: true, symbol: "star.fill",
+            for (k, v) in store.sortedWords {
+                items.append(Suggestion(label: k, text: v, addSpace: true, icon: .star,
                                         onDelete: { store.removeWord(k) }))
             }
             if items.isEmpty {
                 let msg = hasFullAccess ? "VN Keyboard · Nhat2007" : "Bật Allow Full Access để lưu copy"
-                items.append(Suggestion(label: msg, text: "", addSpace: false, symbol: "keyboard", onDelete: nil))
+                items.append(Suggestion(label: msg, text: "", addSpace: false, icon: .keyboard, onDelete: nil))
             }
         } else {
             let key = raw.lowercased(), word = displayed.lowercased()
-            items.append(Suggestion(label: displayed, text: displayed, addSpace: true, symbol: nil, onDelete: nil))
-            for (k, v) in store.words.sorted(by: { $0.key < $1.key }) {
+            items.append(Suggestion(label: displayed, text: displayed, addSpace: true, icon: nil, onDelete: nil))
+            for (k, v) in store.sortedWords {
                 let kl = k.lowercased()
                 if kl.hasPrefix(key) || kl.hasPrefix(word) || v.lowercased().hasPrefix(word) {
-                    items.append(Suggestion(label: v, text: v, addSpace: true, symbol: "star.fill",
+                    items.append(Suggestion(label: v, text: v, addSpace: true, icon: .star,
                                             onDelete: { store.removeWord(k) }))
+                    if items.count >= 12 { break }
                 }
             }
         }
 
-        for it in items {
-            let tint: UIColor = (it.symbol == "star.fill") ? Theme.gold : Theme.accent
-            let b = chip(it.label, symbol: it.symbol, tint: tint, onDelete: it.onDelete) { [weak self] in
-                guard !it.text.isEmpty else { return }
-                self?.pick(it.text, addSpace: it.addSpace)
-            }
-            suggestionStack.addArrangedSubview(b)
+        let entries = items.map { it in
+            SuggestionStrip.Entry(
+                title: it.label, icon: it.icon,
+                tint: it.icon == .star ? Theme.gold : Theme.accent,
+                onTap: { [weak self] in
+                    guard !it.text.isEmpty else { return }
+                    self?.pick(it.text, addSpace: it.addSpace)
+                },
+                onDelete: it.onDelete)
         }
+        let empty = raw.isEmpty
+        strip.setEntries(entries, resetScroll: empty != lastRawEmpty)
+        lastRawEmpty = empty
     }
 
     private func pick(_ text: String, addSpace: Bool) {
         lastEdit = Date()
-        for _ in displayed { textDocumentProxy.deleteBackward() }
-        textDocumentProxy.insertText(text + (addSpace ? " " : ""))
+        outEdit(delete: displayed.count, insert: text + (addSpace ? " " : ""))
         raw = ""; displayed = ""
         updateSuggestions()
     }
 
+    /// Báo ngắn: trên thanh gợi ý (hoặc trong ô dịch nếu đang mở).
+    private func notify(_ text: String, _ icon: IconName) {
+        if translateActive {
+            translateView.flash(text)
+        } else {
+            toast = (text, icon)
+            updateSuggestions()
+        }
+    }
+
     private func saveClipboard() {
         guard hasFullAccess else {
-            toast = ("Cần bật Allow Full Access", "exclamationmark.circle")
-            updateSuggestions(); return
+            notify("Cần bật Allow Full Access", .alertCircle); return
         }
         if let s = UIPasteboard.general.string, !s.isEmpty {
             Store.shared.addClip(s)
-            toast = ("Đã lưu copy", "checkmark.circle.fill")
+            notify("Đã lưu copy", .checkCircle)
         } else {
-            toast = ("Clipboard trống", "exclamationmark.circle")
+            notify("Clipboard trống", .alertCircle)
         }
-        updateSuggestions()
     }
 
     private func saveSelection() {
         let text = (textDocumentProxy.selectedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            toast = ("Bôi đen chữ rồi bấm ngôi sao", "exclamationmark.circle")
-            updateSuggestions(); return
+            notify("Bôi đen chữ rồi bấm ngôi sao", .alertCircle); return
         }
         let key = Store.shortcut(for: text)
         var w = Store.shared.words
         w[key] = text
         Store.shared.words = w
-        toast = ("Đã lưu: \(key)", "checkmark.circle.fill")
-        updateSuggestions()
+        notify("Đã lưu: \(key)", .checkCircle)
     }
 
-    // MARK: Keys
-    private func rebuildKeys() {
-        keysStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let rows = numbers ? (symbolPage ? symbolRows : numberRows) : letterRows
+    // MARK: - Phím
+    private func makeKey(_ style: KeyButton.Style = .normal, title: String? = nil, icon: IconName? = nil,
+                         fontSize: CGFloat = 22) -> KeyButton {
+        let k = KeyButton(style: style)
+        k.set(title: title, fontSize: fontSize)
+        k.set(icon: icon)
+        return k
+    }
 
-        for (i, r) in rows.enumerated() {
-            let row = UIStackView()
-            row.axis = .horizontal
-            row.spacing = 6
+    /// Phím gõ chữ: chạm xuống là nhận ngay (không chờ nhấc tay) như bàn phím hệ thống.
+    private func pressKey(_ k: KeyButton, _ f: @escaping () -> Void) {
+        k.onDown { [weak self] in
+            self?.tick()
+            f()
+        }
+    }
 
-            var letterButtons: [UIButton] = []
+    private func tapKey(_ k: KeyButton, _ f: @escaping () -> Void) {
+        k.onTap { [weak self] in
+            self?.tick()
+            f()
+        }
+    }
+
+    private func pageIndex() -> Int { numbers ? (symbolPage ? 2 : 1) : 0 }
+
+    /// Hiện đúng trang phím; trang chưa có thì dựng một lần rồi giữ lại.
+    private func showPage() {
+        let idx = pageIndex()
+        if pages[idx] == nil {
+            let p = idx == 0 ? buildLetterPage() : buildSymbolPage(symbols: idx == 2)
+            p.translatesAutoresizingMaskIntoConstraints = false
+            keysContainer.addSubview(p)
+            NSLayoutConstraint.activate([
+                p.topAnchor.constraint(equalTo: keysContainer.topAnchor),
+                p.bottomAnchor.constraint(equalTo: keysContainer.bottomAnchor),
+                p.leadingAnchor.constraint(equalTo: keysContainer.leadingAnchor),
+                p.trailingAnchor.constraint(equalTo: keysContainer.trailingAnchor)
+            ])
+            pages[idx] = p
+        }
+        for (i, p) in pages.enumerated() { p?.isHidden = (i != idx) }
+        if idx == 0 { updateShiftUI(force: true) }
+    }
+
+    private func buildLetterPage() -> KeysPage {
+        let page = KeysPage()
+        letterKeys = []
+        letterChars = []
+        var rows: [KeysPage.Row] = []
+        for (i, r) in letterRows.enumerated() {
+            var items: [KeysPage.Item] = []
             if i == 2 {
-                if numbers {
-                    // Chuyển qua lại giữa trang số (123) và trang ký hiệu (#+=)
-                    let pg = key(symbolPage ? "123" : "#+=", style: .function, fontSize: 15) { [weak self] in
-                        guard let self = self else { return }
-                        self.symbolPage.toggle(); self.rebuildKeys()
-                    }
-                    pg.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                    row.addArrangedSubview(pg)
-                } else {
-                    let icon = capsLock ? "capslock.fill" : (shift ? "shift.fill" : "shift")
-                    let sh = key(symbol: icon, style: .function) { [weak self] in
-                        self?.shiftTapped()
-                    }
-                    sh.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                    row.addArrangedSubview(sh)
-                }
-            } else if i == 1 && !numbers {
-                row.layoutMargins = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-                row.isLayoutMarginsRelativeArrangement = true
+                let sh = makeKey(.function, icon: .shift)
+                pressKey(sh) { [weak self] in self?.shiftTapped() }
+                shiftKey = sh
+                items.append(KeysPage.Item(view: sh, fixed: 46))
             }
-
             for ch in r {
                 let s = String(ch)
-                let title = (!numbers && shift) ? s.uppercased() : s
-                let b = key(title, style: .normal) { [weak self] in self?.tapChar(title) }
-                letterButtons.append(b)
-                row.addArrangedSubview(b)
+                let k = makeKey(title: s)
+                pressKey(k) { [weak self] in
+                    guard let self = self else { return }
+                    self.tapChar(self.shift ? s.uppercased() : s)
+                }
+                letterKeys.append(k)
+                letterChars.append(s)
+                items.append(KeysPage.Item(view: k))
             }
-            for b in letterButtons.dropFirst() {
-                b.widthAnchor.constraint(equalTo: letterButtons[0].widthAnchor).isActive = true
-            }
+            if i == 2 { items.append(KeysPage.Item(view: makeDeleteKey(), fixed: 46)) }
+            rows.append(KeysPage.Row(items: items, inset: i == 1 ? 16 : 0))
+        }
+        rows.append(makeBottomRow(numbersMode: false))
+        page.setRows(rows)
+        return page
+    }
 
+    private func buildSymbolPage(symbols: Bool) -> KeysPage {
+        let page = KeysPage()
+        var rows: [KeysPage.Row] = []
+        let src = symbols ? symbolRows : numberRows
+        for (i, r) in src.enumerated() {
+            var items: [KeysPage.Item] = []
             if i == 2 {
-                // Xóa 1 lần khi chạm xuống, giữ lâu thì xóa liên tục (xử lý bằng touchDown/touchUp)
-                let del = key(symbol: "delete.left", style: .function) {}
-                del.addTarget(self, action: #selector(deleteDown), for: .touchDown)
-                del.addTarget(self, action: #selector(deleteUp),
-                              for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
-                del.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                row.addArrangedSubview(del)
+                // Chuyển qua lại giữa trang số (123) và trang ký hiệu (#+=)
+                let pg = makeKey(.function, title: symbols ? "123" : "#+=", fontSize: 15)
+                tapKey(pg) { [weak self] in
+                    guard let self = self else { return }
+                    self.symbolPage.toggle()
+                    self.showPage()
+                }
+                items.append(KeysPage.Item(view: pg, fixed: 46))
             }
-            keysStack.addArrangedSubview(row)
+            for ch in r {
+                let s = String(ch)
+                let k = makeKey(title: s)
+                pressKey(k) { [weak self] in self?.tapChar(s) }
+                items.append(KeysPage.Item(view: k))
+            }
+            if i == 2 { items.append(KeysPage.Item(view: makeDeleteKey(), fixed: 46)) }
+            rows.append(KeysPage.Row(items: items))
+        }
+        rows.append(makeBottomRow(numbersMode: true))
+        page.setRows(rows)
+        return page
+    }
+
+    private func makeDeleteKey() -> KeyButton {
+        // Xóa 1 lần khi chạm xuống, giữ lâu thì xóa liên tục
+        let del = makeKey(.function, icon: .backspace)
+        del.onDown { [weak self] in self?.deleteDown() }
+        del.onUp { [weak self] in self?.deleteUp() }
+        return del
+    }
+
+    private func makeBottomRow(numbersMode: Bool) -> KeysPage.Row {
+        let mode = makeKey(.function, title: numbersMode ? "ABC" : "123", fontSize: 16)
+        tapKey(mode) { [weak self] in
+            guard let self = self else { return }
+            self.commit()
+            self.numbers.toggle()
+            self.symbolPage = false
+            self.showPage()
         }
 
-        let bottom = UIStackView()
-        bottom.axis = .horizontal
-        bottom.spacing = 6
+        // Nút ba gạch: mở bảng Emoji / ký tự / sticker / phông / dịch / giao diện / cài đặt
+        let menu = makeKey(.function, icon: .menu)
+        tapKey(menu) { [weak self] in self?.showPanel(.emoji) }
 
-        let mode = key(numbers ? "ABC" : "123", style: .function, fontSize: 16) { [weak self] in
-            self?.commit(); self?.numbers.toggle(); self?.symbolPage = false; self?.rebuildKeys()
-        }
-        let emoji = key("😀", style: .function, fontSize: 20) { [weak self] in self?.showPanel(.emoji) }
-        let globe = key(symbol: "globe", style: .function) {}
+        let globe = makeKey(.function, icon: .globe)
         globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-        let spaceTitle = Store.shared.flag("telex") ? "Tiếng Việt" : "English"
-        let space = key(spaceTitle, style: .normal, fontSize: 15) { [weak self] in self?.spaceTapped() }
-        let ret = key(symbol: "return", style: .accent) { [weak self] in self?.typeOther("\n") }
+
+        let space = makeKey(title: Store.shared.flag("telex") ? "Tiếng Việt" : "English", fontSize: 15)
+        tapKey(space) { [weak self] in self?.spaceTapped() }
         // Vuốt ngang trên phím cách để dời con trỏ
         space.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(spacePan(_:))))
+        spaceKeys.append(space)
 
-        let comma = key(",", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(",") }
-        let dot = key(".", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(".") }
+        let comma = makeKey(title: ",", fontSize: 24)
+        pressKey(comma) { [weak self] in self?.typeOther(",") }
+        let dot = makeKey(title: ".", fontSize: 24)
+        pressKey(dot) { [weak self] in self?.typeOther(".") }
+        let ret = makeKey(.accent, icon: .enter)
+        pressKey(ret) { [weak self] in self?.typeOther("\n") }
 
-        mode.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        emoji.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        globe.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        comma.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        dot.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        ret.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        for b in [mode, emoji, globe, comma, space, dot, ret] { bottom.addArrangedSubview(b) }
-        keysStack.addArrangedSubview(bottom)
+        return KeysPage.Row(items: [
+            KeysPage.Item(view: mode, fixed: 42),
+            KeysPage.Item(view: menu, fixed: 38),
+            KeysPage.Item(view: globe, fixed: 38),
+            KeysPage.Item(view: comma, fixed: 30),
+            KeysPage.Item(view: space),
+            KeysPage.Item(view: dot, fixed: 30),
+            KeysPage.Item(view: ret, fixed: 56)
+        ])
+    }
+
+    /// Áp lại màu/kiểu cho các phím đã dựng (không dựng lại).
+    private func restyleKeys() {
+        for p in pages {
+            guard let p = p else { continue }
+            for row in p.rows {
+                for it in row.items { (it.view as? KeyButton)?.restyle() }
+            }
+        }
     }
 
     // MARK: Shift / Caps Lock / tự viết hoa
@@ -399,13 +565,24 @@ final class KeyboardViewController: UIInputViewController {
             shift.toggle()
         }
         lastShiftTap = now
-        rebuildKeys()
+        updateShiftUI()
+    }
+
+    /// Chỉ đổi chữ trên các phím (không dựng lại bàn phím) và chỉ khi trạng thái shift thật sự đổi.
+    private func updateShiftUI(force: Bool = false) {
+        if !force, let s = shownShift, s == (shift, capsLock) { return }
+        shownShift = (shift, capsLock)
+        guard pages[0] != nil else { return }
+        for (k, ch) in zip(letterKeys, letterChars) {
+            k.set(title: shift ? ch.uppercased() : ch)
+        }
+        shiftKey?.set(icon: capsLock ? .capsLock : (shift ? .shiftFill : .shift))
     }
 
     /// Tự bật Shift ở đầu ô nhập, sau ". " "! " "? " và sau xuống dòng.
     private func updateAutoShift(context: String? = nil) {
         guard Store.shared.flag("autoCap"), !numbers, !capsLock, raw.isEmpty, !shift else { return }
-        let ctx = context ?? (textDocumentProxy.documentContextBeforeInput ?? "")
+        let ctx = context ?? ctxBefore
         var want = false
         if ctx.isEmpty || ctx.hasSuffix("\n") {
             want = true
@@ -413,18 +590,17 @@ final class KeyboardViewController: UIInputViewController {
             let trimmed = ctx.trimmingCharacters(in: CharacterSet(charactersIn: " "))
             if let last = trimmed.last, ".!?".contains(last) { want = true }
         }
-        if want { shift = true; rebuildKeys() }
+        if want { shift = true; updateShiftUI() }
     }
 
     // MARK: Phím cách (gõ 2 lần = ". ")
     private func spaceTapped() {
         let now = Date()
         if Store.shared.flag("dotSpace"), spaceStreak == 1, now.timeIntervalSince(lastSpaceTap) < 0.5 {
-            let ctx = textDocumentProxy.documentContextBeforeInput ?? ""
+            let ctx = ctxBefore
             if ctx.hasSuffix(" "), let prev = ctx.dropLast().last, prev.isLetter || prev.isNumber {
                 lastEdit = Date()
-                textDocumentProxy.deleteBackward()
-                textDocumentProxy.insertText(". ")
+                outEdit(delete: 1, insert: ". ")
                 spaceStreak = 2
                 lastSpaceTap = now
                 updateAutoShift(context: String(ctx.dropLast()) + ". ")
@@ -444,38 +620,39 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func settingsChanged() {
-        langChip?.configuration?.title = Store.shared.flag("telex") ? "VI" : "EN"
+        configureFixedChips()
+        let title = Store.shared.flag("telex") ? "Tiếng Việt" : "English"
+        for k in spaceKeys { k.set(title: title, fontSize: 15) }
         if !Store.shared.flag("telex") { commit() }
-        rebuildKeys()
     }
 
-    // MARK: Bảng emoji / ký tự / sticker / phông
+    // MARK: - Bảng emoji / ký tự / sticker / phông
     private func showPanel(_ mode: PickerPanel.Mode) {
         commit()
-        keysStack.isHidden = true
+        panelVisible = true
+        keysContainer.isHidden = true
         panel.isHidden = false
         panel.setMode(mode)
     }
 
     private func hidePanel() {
-        panel.isHidden = true
-        keysStack.isHidden = false
+        panelVisible = false
+        if panelCreated { panel.isHidden = true }
+        keysContainer.isHidden = false
         updateAutoShift()
     }
 
     private func copySticker(_ sticker: Library.Sticker) {
         guard hasFullAccess else {
-            toast = ("Cần bật Allow Full Access để copy sticker", "exclamationmark.circle")
-            updateSuggestions(); return
+            notify("Cần bật Allow Full Access để copy sticker", .alertCircle); return
         }
         let image = Library.renderSticker(sticker)
         if let data = image.pngData() {
             UIPasteboard.general.setData(data, forPasteboardType: "public.png")
-            toast = ("Đã copy sticker — giữ ô chat rồi bấm Dán", "checkmark.circle.fill")
+            notify("Đã copy sticker — giữ ô chat rồi bấm Dán", .checkCircle)
         } else {
-            toast = ("Không tạo được sticker", "exclamationmark.circle")
+            notify("Không tạo được sticker", .alertCircle)
         }
-        updateSuggestions()
     }
 
     /// Đổi phông: chữ đang bôi đen, hoặc (nếu không bôi đen) dòng đang gõ trước con trỏ.
@@ -485,23 +662,71 @@ final class KeyboardViewController: UIInputViewController {
         let selected = textDocumentProxy.selectedText ?? ""
         if !selected.isEmpty {
             textDocumentProxy.insertText(FancyText.apply(style, to: selected))
-            toast = ("Đã đổi phông chữ bôi đen", "checkmark.circle.fill")
+            notify("Đã đổi phông chữ bôi đen", .checkCircle)
         } else {
             let before = textDocumentProxy.documentContextBeforeInput ?? ""
             let line = before.components(separatedBy: "\n").last ?? ""
             guard !line.isEmpty else {
-                toast = ("Gõ hoặc bôi đen chữ rồi chọn phông", "exclamationmark.circle")
-                updateSuggestions(); return
+                notify("Gõ hoặc bôi đen chữ rồi chọn phông", .alertCircle); return
             }
             let tail = String(line.suffix(300))
             for _ in tail { textDocumentProxy.deleteBackward() }
             textDocumentProxy.insertText(FancyText.apply(style, to: tail))
-            toast = ("Đã đổi phông dòng đang gõ", "checkmark.circle.fill")
+            notify("Đã đổi phông dòng đang gõ", .checkCircle)
         }
-        updateSuggestions()
     }
 
-    // MARK: Giao diện tùy chỉnh
+    // MARK: - Ô dịch (kiểu Gboard)
+    private func translatePrefill() -> TranslateView.Prefill? {
+        let selected = textDocumentProxy.selectedText ?? ""
+        if !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return TranslateView.Prefill(text: selected, kind: .selection)
+        }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let line = before.components(separatedBy: "\n").last ?? ""
+        if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            return TranslateView.Prefill(text: String(line.suffix(500)), kind: .line)
+        }
+        return nil
+    }
+
+    private func openTranslate() {
+        commit()
+        if panelVisible { hidePanel() }
+        let prefill = translatePrefill()          // lấy trước khi chuyển sang gõ vào ô dịch
+        translateActive = true
+        barView?.isHidden = true
+        translateView.isHidden = false
+        heightConstraint.constant = translateHeight
+        translateView.start(prefill: prefill)
+        numbers = false
+        symbolPage = false
+        showPage()
+        updateAutoShift()
+    }
+
+    private func closeTranslate() {
+        guard translateActive else { return }
+        translateActive = false
+        raw = ""; displayed = ""
+        translateView.stop()
+        translateView.reset()
+        translateView.isHidden = true
+        barView?.isHidden = false
+        heightConstraint.constant = normalHeight
+        updateSuggestions()
+        updateAutoShift()
+    }
+
+    private func copyText(_ text: String) {
+        guard hasFullAccess else {
+            notify("Cần bật Allow Full Access để copy", .alertCircle); return
+        }
+        UIPasteboard.general.string = text
+        notify("Đã copy bản dịch", .checkCircle)
+    }
+
+    // MARK: - Giao diện tùy chỉnh
     private func applyTheme() {
         view.backgroundColor = Theme.background
         if Theme.hasImage {
@@ -513,32 +738,31 @@ final class KeyboardViewController: UIInputViewController {
             bgImageView.isHidden = true
             dimView.isHidden = true
         }
-        buildSuggestionBar()
-        rebuildKeys()
+        configureFixedChips()
+        restyleKeys()
         updateSuggestions()
-        panel.recolor()
+        if panelCreated { panel.recolor() }
+        if translateCreated { translateView.recolor() }
     }
 
     private func pasteBackgroundImage() {
         guard hasFullAccess else {
-            toast = ("Cần bật Allow Full Access để dán ảnh", "exclamationmark.circle")
-            updateSuggestions(); return
+            notify("Cần bật Allow Full Access để dán ảnh", .alertCircle); return
         }
         guard let img = UIPasteboard.general.image else {
-            toast = ("Chưa có ảnh trong clipboard: hãy copy ảnh trước", "exclamationmark.circle")
-            updateSuggestions(); return
+            notify("Chưa có ảnh trong clipboard: hãy copy ảnh trước", .alertCircle); return
         }
         if ThemeStore.setImage(img) {
             panel.themeView.imageDidChange(hasImage: true)
-            toast = ("Đã đặt ảnh nền", "checkmark.circle.fill")
+            notify("Đã đặt ảnh nền", .checkCircle)
         } else {
-            toast = ("Không lưu được ảnh", "exclamationmark.circle")
+            notify("Không lưu được ảnh", .alertCircle)
         }
-        updateSuggestions()
     }
 
-    // MARK: Vuốt phím cách để dời con trỏ
+    // MARK: - Vuốt phím cách để dời con trỏ
     @objc private func spacePan(_ g: UIPanGestureRecognizer) {
+        guard !translateActive else { return }
         switch g.state {
         case .began:
             panAccum = 0
@@ -557,54 +781,14 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // MARK: Dịch
-    private func translateSource() -> TranslateView.Source? {
-        let selected = textDocumentProxy.selectedText ?? ""
-        if !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return TranslateView.Source(text: selected, kind: .selection)
-        }
-        let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        let line = before.components(separatedBy: "\n").last ?? ""
-        if !line.trimmingCharacters(in: .whitespaces).isEmpty {
-            return TranslateView.Source(text: String(line.suffix(500)), kind: .line)
-        }
-        if hasFullAccess, let s = UIPasteboard.general.string,
-           !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return TranslateView.Source(text: s, kind: .clipboard)
-        }
-        return nil
-    }
-
-    private func translateReplace(_ src: TranslateView.Source, _ result: String) {
-        lastEdit = Date()
-        if src.kind == .line {
-            for _ in src.text { textDocumentProxy.deleteBackward() }
-        }
-        textDocumentProxy.insertText(result)       // chữ bôi đen sẽ bị thay bằng bản dịch
-    }
-
-    private func translateAppend(_ src: TranslateView.Source, _ result: String) {
-        lastEdit = Date()
-        if src.kind == .selection { textDocumentProxy.insertText(src.text) }   // giữ nguyên bản gốc rồi chèn tiếp
-        if src.kind != .clipboard { textDocumentProxy.insertText("\n") }
-        textDocumentProxy.insertText(result)
-    }
-
-    private func copyText(_ text: String) {
-        guard hasFullAccess else {
-            toast = ("Cần bật Allow Full Access để copy", "exclamationmark.circle")
-            updateSuggestions(); return
-        }
-        UIPasteboard.general.string = text
-        toast = ("Đã copy bản dịch", "checkmark.circle.fill")
-        updateSuggestions()
-    }
-
     private func tick() {
-        if hasFullAccess, Store.shared.flag("haptic") { haptic.impactOccurred() }
+        if hasFullAccess, Store.shared.flag("haptic") {
+            haptic.impactOccurred()
+            haptic.prepare()
+        }
     }
 
-    // MARK: Input handling
+    // MARK: - Input handling
     private func tapChar(_ s: String) {
         guard let c = s.first else { return }
         spaceStreak = 0
@@ -612,12 +796,12 @@ final class KeyboardViewController: UIInputViewController {
             let wasShift = shift && !capsLock
             if Store.shared.flag("telex") {
                 raw += s
-                if wasShift { shift = false; rebuildKeys() }
+                if wasShift { shift = false; updateShiftUI() }
                 render()
             } else {
                 // Tắt Telex: gõ chữ thẳng như bàn phím tiếng Anh
                 typeOther(s)
-                if wasShift { shift = false; rebuildKeys() }
+                if wasShift { shift = false; updateShiftUI() }
             }
         } else {
             typeOther(s)
@@ -630,27 +814,27 @@ final class KeyboardViewController: UIInputViewController {
         let old = Array(displayed), nw = Array(new)
         var p = 0
         while p < old.count, p < nw.count, old[p] == nw[p] { p += 1 }   // giữ phần đầu không đổi
-        for _ in 0..<(old.count - p) { textDocumentProxy.deleteBackward() }
-        if p < nw.count { textDocumentProxy.insertText(String(nw[p...])) }
+        outEdit(delete: old.count - p, insert: p < nw.count ? String(nw[p...]) : "")
         displayed = new
         updateSuggestions()
     }
 
     private func commit() {
+        let had = !raw.isEmpty
         raw = ""; displayed = ""
-        updateSuggestions()
+        if had || showingToast { updateSuggestions() }
     }
 
     private func typeOther(_ s: String) {
         commit()
         lastEdit = Date()
         spaceStreak = 0
-        let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        textDocumentProxy.insertText(s)
+        let before = ctxBefore
+        outInsert(s)
         if s == " " || s == "\n" { updateAutoShift(context: before + s) }
     }
 
-    // MARK: Giữ để xóa liên tục
+    // MARK: - Giữ để xóa liên tục
     private var deleteTimer: Timer?
     private var deleteTicks = 0
 
@@ -659,18 +843,22 @@ final class KeyboardViewController: UIInputViewController {
         backspace()
         stopDeleting()
         deleteTicks = 0
-        deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+        let t = Timer(timeInterval: 0.4, repeats: false) { [weak self] _ in
             self?.startRepeatDelete()
         }
+        RunLoop.main.add(t, forMode: .common)
+        deleteTimer = t
     }
 
     private func startRepeatDelete() {
-        deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.07, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.deleteTicks += 1
             self.backspace()
             if self.deleteTicks > 12 { self.backspace() }   // giữ lâu thì xóa nhanh hơn
         }
+        RunLoop.main.add(t, forMode: .common)
+        deleteTimer = t
     }
 
     @objc private func deleteUp() { stopDeleting() }
@@ -691,85 +879,7 @@ final class KeyboardViewController: UIInputViewController {
             raw.removeLast()
             render()
         } else {
-            textDocumentProxy.deleteBackward()
+            outDelete()
         }
-    }
-
-    // MARK: Components
-    private enum KeyStyle { case normal, function, accent }
-
-    private func key(_ title: String? = nil, symbol: String? = nil, style: KeyStyle,
-                     fontSize: CGFloat = 22, action: @escaping () -> Void) -> UIButton {
-        let bg: UIColor, pressed: UIColor, fg: UIColor
-        switch style {
-        case .normal:   bg = Theme.key;      pressed = Theme.keyPressed;      fg = Theme.text
-        case .function: bg = Theme.function; pressed = Theme.functionPressed; fg = Theme.text
-        case .accent:   bg = Theme.accent;   pressed = Theme.accentPressed;   fg = .white
-        }
-
-        var c = UIButton.Configuration.filled()
-        c.title = title
-        if let s = symbol {
-            c.image = UIImage(systemName: s)
-            c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
-        }
-        c.baseBackgroundColor = bg
-        c.baseForegroundColor = fg
-        c.cornerStyle = .fixed
-        c.background.cornerRadius = Theme.corner
-        c.background.strokeColor = Theme.border
-        c.background.strokeWidth = Theme.borderWidth
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-            var a = attrs
-            a.font = UIFont.systemFont(ofSize: fontSize, weight: .regular)
-            return a
-        }
-
-        let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
-            self?.tick()
-            action()
-        })
-        b.layer.shadowColor = UIColor.black.cgColor
-        b.layer.shadowOpacity = 0.25
-        b.layer.shadowOffset = CGSize(width: 0, height: 1.2)
-        b.layer.shadowRadius = 0.6
-        b.configurationUpdateHandler = { btn in
-            var cfg = btn.configuration
-            cfg?.baseBackgroundColor = btn.isHighlighted ? pressed : bg
-            btn.configuration = cfg
-        }
-        return b
-    }
-
-    private func chip(_ title: String, symbol: String?, tint: UIColor, onDelete: (() -> Void)?,
-                      action: @escaping () -> Void) -> UIButton {
-        var c = UIButton.Configuration.filled()
-        if !title.isEmpty { c.title = title }
-        if let s = symbol {
-            c.image = UIImage(systemName: s)?.withTintColor(tint, renderingMode: .alwaysOriginal)
-            c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-            c.imagePadding = 6
-        }
-        c.baseBackgroundColor = Theme.chip
-        c.baseForegroundColor = Theme.text
-        c.cornerStyle = .capsule
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-            var a = attrs
-            a.font = UIFont.systemFont(ofSize: 15, weight: .medium)
-            return a
-        }
-        let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
-        if let del = onDelete {
-            // Giữ lâu để xóa
-            b.menu = UIMenu(children: [
-                UIAction(title: "Xóa", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                    del()
-                    self?.updateSuggestions()
-                }
-            ])
-        }
-        return b
     }
 }

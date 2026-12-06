@@ -45,16 +45,41 @@ enum Translator {
         (code ?? "").lowercased().hasPrefix("vi")
     }
 
-    static func translate(_ text: String, to target: String,
-                          completion: @escaping (Result<(text: String, detected: String), Error>) -> Void) {
+    /// Chuẩn hóa mã ngôn ngữ (vd "zh-Hans", "en-US") về mã trong danh sách; nil nếu không hỗ trợ.
+    static func normalize(_ code: String?) -> String? {
+        guard var c = code?.lowercased(), !c.isEmpty else { return nil }
+        if c == "zh-hans" || c == "zh" { c = "zh-cn" }
+        if c == "zh-hant" { c = "zh-tw" }
+        if let l = languages.first(where: { $0.code.lowercased() == c }) { return l.code }
+        let two = String(c.prefix(2))
+        return languages.first(where: { $0.code.lowercased().hasPrefix(two) })?.code
+    }
+
+    // Session dùng chung (giữ kết nối) + cache kết quả để gõ lại/xóa lùi không phải gọi mạng
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 8
+        c.waitsForConnectivity = false
+        c.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: c)
+    }()
+    private static var cache: [String: (text: String, detected: String)] = [:]
+
+    /// `from` = "auto" để tự phát hiện. Trả về task để hủy khi có yêu cầu mới (nil nếu lấy từ cache).
+    @discardableResult
+    static func translate(_ text: String, from: String = "auto", to target: String,
+                          completion: @escaping (Result<(text: String, detected: String), Error>) -> Void) -> URLSessionDataTask? {
         let source = String(text.prefix(1500))
-        guard let q = source.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=\(target)&dt=t&q=\(q)") else {
-            completion(.failure(TranslateError.failed)); return
+        let cacheKey = "\(from)|\(target)|\(source)"
+        if let hit = cache[cacheKey] {
+            completion(.success(hit))
+            return nil
         }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 10
-        URLSession.shared.dataTask(with: req) { data, _, error in
+        guard let q = source.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=\(from)&tl=\(target)&dt=t&q=\(q)") else {
+            completion(.failure(TranslateError.failed)); return nil
+        }
+        let task = session.dataTask(with: URLRequest(url: url)) { data, _, error in
             var result: Result<(text: String, detected: String), Error> = .failure(error ?? TranslateError.failed)
             if let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
@@ -66,7 +91,15 @@ enum Translator {
                 let detected = (json.count > 2 ? json[2] as? String : nil) ?? ""
                 if !out.isEmpty { result = .success((text: out, detected: detected)) }
             }
-            DispatchQueue.main.async { completion(result) }
-        }.resume()
+            DispatchQueue.main.async {
+                if case .success(let r) = result {
+                    if Translator.cache.count > 80 { Translator.cache.removeAll() }
+                    Translator.cache[cacheKey] = r
+                }
+                completion(result)
+            }
+        }
+        task.resume()
+        return task
     }
 }

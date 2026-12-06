@@ -1,9 +1,10 @@
 import UIKit
 
-/// Bảng chọn thay cho phần phím chữ: Emoji · Ký tự đặc biệt · Kaomoji · Sticker · Phông · Cài đặt.
-final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+/// Bảng chọn thay cho phần phím chữ: Emoji · Ký tự đặc biệt · Kaomoji · Sticker · Phông · (Dịch) · Giao diện · Cài đặt.
+/// Nhẹ hơn bản cũ: ô lưới tự chia khung (không Auto Layout), không co chữ tự động ở ô emoji, nút dùng icon SVG.
+final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
 
-    enum Mode: Int, CaseIterable { case emoji, symbols, kaomoji, sticker, font, translate, theme, settings }
+    enum Mode: Int { case emoji, symbols, kaomoji, sticker, font, theme, settings }
 
     // Callback cho bàn phím chính
     var onInsert: ((String) -> Void)?
@@ -11,12 +12,21 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     var onFont: ((FancyText.Style) -> Void)?
     var onSettingChanged: ((String) -> Void)?
     var onBack: (() -> Void)?
+    var onTranslate: (() -> Void)?
     var onDeleteDown: (() -> Void)?
     var onDeleteUp: (() -> Void)?
 
     private(set) var mode: Mode = .emoji
     private var category = 0
-    private var items: [(text: String, caption: String?)] = []
+
+    private struct Item {
+        var text: String
+        var caption: String? = nil
+        var icon: IconName? = nil
+        var iconOn = false
+    }
+    private var items: [Item] = []
+    private var cachedCategories: [Library.Category] = []
 
     private let settingsList: [(key: String, title: String)] = [
         ("haptic", "Rung khi gõ phím"),
@@ -25,17 +35,24 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         ("telex", "Gõ Telex (tắt = gõ tiếng Anh)")
     ]
 
+    /// Thanh dưới: (icon, chế độ) – chế độ nil = mở ô dịch
+    private let tabs: [(icon: IconName, mode: Mode?)] = [
+        (.smile, .emoji), (.omega, .symbols), (.kaomoji, .kaomoji), (.sticker, .sticker),
+        (.fontAa, .font), (.translate, nil), (.palette, .theme), (.sliders, .settings)
+    ]
+
     private let catScroll = UIScrollView()
     private let catStack = UIStackView()
+    private var catButtons: [UIButton] = []
     private var collection: UICollectionView!
+    private let flow = UICollectionViewFlowLayout()
     private let modeStack = UIStackView()
     private var modeButtons: [UIButton] = []
     private var lastWidth: CGFloat = 0
     private var backButton: UIButton?
     private var deleteButton: UIButton?
 
-    /// Màn dịch và bảng chỉnh giao diện (bàn phím chính gắn callback)
-    let translateView = TranslateView()
+    /// Bảng chỉnh giao diện (bàn phím chính gắn callback)
     let themeView = ThemeEditorView()
 
     override init(frame: CGRect) {
@@ -79,30 +96,27 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         column.addArrangedSubview(catScroll)
 
         // Lưới nội dung
-        let layout = UICollectionViewFlowLayout()
-        layout.minimumInteritemSpacing = 0
-        layout.minimumLineSpacing = 0
-        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        flow.minimumInteritemSpacing = 0
+        flow.minimumLineSpacing = 0
+        collection = UICollectionView(frame: .zero, collectionViewLayout: flow)
         collection.backgroundColor = .clear
         collection.dataSource = self
         collection.delegate = self
         collection.register(GridCell.self, forCellWithReuseIdentifier: "cell")
         collection.showsVerticalScrollIndicator = false
         collection.delaysContentTouches = false
+        collection.isPrefetchingEnabled = false
         column.addArrangedSubview(collection)
-        translateView.isHidden = true
         themeView.isHidden = true
-        column.addArrangedSubview(translateView)
         column.addArrangedSubview(themeView)
 
-        // Thanh dưới: ABC | các chế độ | xóa
+        // Thanh dưới: bàn phím | các chế độ | xóa
         let bottom = UIStackView()
         bottom.axis = .horizontal
         bottom.spacing = 4
         bottom.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
-        let back = barButton("ABC", bg: Theme.function)
-        back.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        let back = barButton(icon: .keyboard, bg: Theme.function)
         back.widthAnchor.constraint(equalToConstant: 50).isActive = true
         back.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .touchUpInside)
         bottom.addArrangedSubview(back)
@@ -111,18 +125,19 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         modeStack.axis = .horizontal
         modeStack.distribution = .fillEqually
         modeStack.spacing = 2
-        let titles: [Mode: String] = [.emoji: "😀", .symbols: "Ω", .kaomoji: "ツ", .sticker: "🖼️", .font: "Aa", .translate: "🌐", .theme: "🎨", .settings: "⚙️"]
-        for m in Mode.allCases {
-            let b = barButton(titles[m] ?? "?", bg: .clear)
-            b.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
-            b.addAction(UIAction { [weak self] _ in self?.setMode(m) }, for: .touchUpInside)
+        for (i, t) in tabs.enumerated() {
+            let b = barButton(icon: t.icon, bg: .clear)
+            b.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                if let m = t.mode { self.setMode(m) } else { self.onTranslate?() }
+            }, for: .touchUpInside)
+            b.tag = i
             modeButtons.append(b)
             modeStack.addArrangedSubview(b)
         }
         bottom.addArrangedSubview(modeStack)
 
-        let del = barButton("⌫", bg: Theme.function)
-        del.titleLabel?.font = .systemFont(ofSize: 19)
+        let del = barButton(icon: .backspace, bg: Theme.function)
         del.widthAnchor.constraint(equalToConstant: 46).isActive = true
         del.addAction(UIAction { [weak self] _ in self?.onDeleteDown?() }, for: .touchDown)
         del.addAction(UIAction { [weak self] _ in self?.onDeleteUp?() },
@@ -130,46 +145,44 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         bottom.addArrangedSubview(del)
         deleteButton = del
         column.addArrangedSubview(bottom)
-
-        setMode(.emoji)
     }
 
-    private func barButton(_ title: String, bg: UIColor) -> UIButton {
+    private func barButton(icon: IconName, bg: UIColor) -> UIButton {
         let b = UIButton(type: .custom)
-        b.setTitle(title, for: .normal)
-        b.setTitleColor(Theme.text, for: .normal)
+        b.setImage(Icon.image(icon, size: 22), for: .normal)
+        b.tintColor = Theme.text
         b.backgroundColor = bg
         b.layer.cornerRadius = 9
+        b.layer.cornerCurve = .continuous
         return b
+    }
+
+    private func updateTabHighlight() {
+        for (i, b) in modeButtons.enumerated() {
+            b.backgroundColor = (tabs[i].mode == mode) ? Theme.chip : .clear
+            b.tintColor = (tabs[i].mode == mode) ? Theme.accent : Theme.text
+        }
     }
 
     // MARK: Chế độ & danh mục
     func setMode(_ m: Mode) {
         mode = m
         category = 0
-        for (i, b) in modeButtons.enumerated() {
-            b.backgroundColor = (i == m.rawValue) ? Theme.chip : .clear
-        }
-        let custom = (m == .translate || m == .theme)
-        collection.isHidden = custom
-        translateView.isHidden = (m != .translate)
+        collection.isHidden = (m == .theme)
         themeView.isHidden = (m != .theme)
+        updateTabHighlight()
         reloadCategories()
+        applyItemSize()
         reloadGrid()
-        if m == .translate { translateView.activate() }
     }
 
     /// Áp lại màu sau khi đổi giao diện.
     func recolor() {
         backButton?.backgroundColor = Theme.function
-        backButton?.setTitleColor(Theme.text, for: .normal)
+        backButton?.tintColor = Theme.text
         deleteButton?.backgroundColor = Theme.function
-        deleteButton?.setTitleColor(Theme.text, for: .normal)
-        for (i, b) in modeButtons.enumerated() {
-            b.backgroundColor = (i == mode.rawValue) ? Theme.chip : .clear
-            b.setTitleColor(Theme.text, for: .normal)
-        }
-        translateView.recolor()
+        deleteButton?.tintColor = Theme.text
+        updateTabHighlight()
         refresh()
     }
 
@@ -194,49 +207,61 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     }
 
     private func reloadCategories() {
+        cachedCategories = categories()
         catStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let cats = categories()
-        catScroll.isHidden = cats.isEmpty
-        for (i, c) in cats.enumerated() {
+        catButtons = []
+        catScroll.isHidden = cachedCategories.isEmpty
+        for (i, c) in cachedCategories.enumerated() {
             let b = UIButton(type: .custom)
             b.setTitle(c.icon, for: .normal)
-            b.setTitleColor(Theme.text, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 20)
-            b.backgroundColor = (i == category) ? Theme.chip : .clear
             b.layer.cornerRadius = 8
             b.widthAnchor.constraint(equalToConstant: 42).isActive = true
             b.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
+                guard let self = self, self.category != i else { return }
                 self.category = i
-                self.reloadCategories()
+                self.highlightCategory()   // chỉ đổi màu nút, không dựng lại thanh danh mục
                 self.reloadGrid()
             }, for: .touchUpInside)
+            catButtons.append(b)
             catStack.addArrangedSubview(b)
         }
+        highlightCategory()
     }
+
+    private func highlightCategory() {
+        for (i, b) in catButtons.enumerated() {
+            b.backgroundColor = (i == category) ? Theme.chip : .clear
+        }
+    }
+
+    private static var fontPreview: [Item] = []
 
     private func reloadGrid() {
         switch mode {
         case .emoji, .symbols:
-            let cats = categories()
-            if cats.isEmpty { items = [] } else {
-                let i = min(category, cats.count - 1)
-                items = cats[i].items.map { (text: $0, caption: nil) }
+            if cachedCategories.isEmpty { items = [] } else {
+                let i = min(category, cachedCategories.count - 1)
+                items = cachedCategories[i].items.map { Item(text: $0) }
             }
         case .kaomoji:
-            items = Library.kaomoji.map { (text: $0, caption: nil) }
+            items = Library.kaomoji.map { Item(text: $0) }
         case .sticker:
-            items = Library.stickers.map { (text: $0.emoji, caption: $0.caption.isEmpty ? nil : $0.caption) }
+            items = Library.stickers.map { Item(text: $0.emoji, caption: $0.caption.isEmpty ? nil : $0.caption) }
         case .font:
-            items = FancyText.styles.map { st in
-                if case .reset = st.mode { return (text: "Aa → aa", caption: st.name) }
-                return (text: FancyText.apply(st, to: "Hello Việt Nam"), caption: st.name)
+            if PickerPanel.fontPreview.isEmpty {
+                PickerPanel.fontPreview = FancyText.styles.map { st -> Item in
+                    if case .reset = st.mode { return Item(text: "Aa → aa", caption: st.name) }
+                    return Item(text: FancyText.apply(st, to: "Hello Việt Nam"), caption: st.name)
+                }
             }
-        case .translate, .theme:
+            items = PickerPanel.fontPreview
+        case .theme:
             items = []
         case .settings:
             items = settingsList.map { s in
-                (text: (Store.shared.flag(s.key) ? "✅  " : "⬜️  ") + s.title, caption: nil)
+                let on = Store.shared.flag(s.key)
+                return Item(text: s.title, caption: nil, icon: on ? .checkCircle : .circle, iconOn: on)
             }
         }
         collection.reloadData()
@@ -250,7 +275,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return 2
         case .sticker: return 4
         case .font: return 2
-        case .settings, .translate, .theme: return 1
+        case .settings, .theme: return 1
         }
     }
 
@@ -261,7 +286,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return 40
         case .sticker: return 66
         case .font: return 52
-        case .settings, .translate, .theme: return 46
+        case .settings, .theme: return 46
         }
     }
 
@@ -272,7 +297,16 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return .systemFont(ofSize: 15)
         case .sticker: return .systemFont(ofSize: 30)
         case .font: return .systemFont(ofSize: 15)
-        case .settings, .translate, .theme: return .systemFont(ofSize: 16)
+        case .settings, .theme: return .systemFont(ofSize: 16)
+        }
+    }
+
+    private func applyItemSize() {
+        let w = max(collection.bounds.width, 300)
+        let size = CGSize(width: floor(w / CGFloat(columns)), height: rowHeight)
+        if flow.itemSize != size {
+            flow.itemSize = size
+            flow.invalidateLayout()
         }
     }
 
@@ -280,7 +314,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         super.layoutSubviews()
         if collection.bounds.width != lastWidth {
             lastWidth = collection.bounds.width
-            collection.collectionViewLayout.invalidateLayout()
+            applyItemSize()
         }
     }
 
@@ -290,15 +324,11 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     func collectionView(_ cv: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! GridCell
         let it = items[indexPath.item]
+        let shrink = (mode == .kaomoji || mode == .font || mode == .sticker)
         cell.configure(text: it.text, caption: it.caption, font: cellFont,
-                       leftAligned: mode == .settings)
+                       leftAligned: mode == .settings, shrink: shrink,
+                       icon: it.icon, iconOn: it.iconOn)
         return cell
-    }
-
-    func collectionView(_ cv: UICollectionView, layout: UICollectionViewLayout,
-                        sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let w = max(cv.bounds.width, 300)
-        return CGSize(width: floor(w / CGFloat(columns)), height: rowHeight)
     }
 
     func collectionView(_ cv: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -315,7 +345,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
             if i < Library.stickers.count { onSticker?(Library.stickers[i]) }
         case .font:
             if i < FancyText.styles.count { onFont?(FancyText.styles[i]) }
-        case .translate, .theme:
+        case .theme:
             break
         case .settings:
             let key = settingsList[i].key
@@ -326,26 +356,20 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     }
 }
 
-// MARK: - Ô trong lưới
+// MARK: - Ô trong lưới (tự chia khung, không Auto Layout)
 private final class GridCell: UICollectionViewCell {
     private let label = UILabel()
+    private let iconView = UIImageView()
+    private var hasIcon = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 8
         label.numberOfLines = 0
         label.textAlignment = .center
-        label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.6
-        label.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .center
         contentView.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            label.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor),
-            label.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor)
-        ])
+        contentView.addSubview(iconView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -354,8 +378,28 @@ private final class GridCell: UICollectionViewCell {
         didSet { contentView.backgroundColor = isHighlighted ? Theme.keyPressed : .clear }
     }
 
-    func configure(text: String, caption: String?, font: UIFont, leftAligned: Bool) {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        if hasIcon {
+            iconView.frame = CGRect(x: 10, y: (b.height - 24) / 2, width: 24, height: 24)
+            label.frame = CGRect(x: 42, y: 0, width: max(0, b.width - 50), height: b.height)
+        } else {
+            label.frame = b.insetBy(dx: 4, dy: 0)
+        }
+    }
+
+    func configure(text: String, caption: String?, font: UIFont, leftAligned: Bool, shrink: Bool,
+                   icon: IconName?, iconOn: Bool) {
+        hasIcon = icon != nil
+        iconView.isHidden = !hasIcon
+        if let icon = icon {
+            iconView.image = Icon.image(icon, size: 22)
+            iconView.tintColor = iconOn ? Theme.accent : Theme.secondaryText
+        }
         label.textAlignment = leftAligned ? .left : .center
+        label.adjustsFontSizeToFitWidth = shrink
+        label.minimumScaleFactor = shrink ? 0.6 : 1
         if let cap = caption {
             let s = NSMutableAttributedString(string: text, attributes: [
                 .font: font, .foregroundColor: Theme.text
@@ -371,5 +415,6 @@ private final class GridCell: UICollectionViewCell {
             label.font = font
             label.textColor = Theme.text
         }
+        setNeedsLayout()
     }
 }
