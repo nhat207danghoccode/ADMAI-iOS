@@ -1,0 +1,47 @@
+import Foundation
+
+/// Lưu từ khóa custom và lịch sử copy ngay trong sandbox của bàn phím.
+/// (Không dùng App Group để cài được bằng Apple ID miễn phí.)
+final class Store {
+    static let shared = Store()
+    private let d = UserDefaults.standard
+
+    /// gõ tắt -> nội dung đầy đủ
+    var words: [String: String] {
+        get { d.dictionary(forKey: "words") as? [String: String] ?? [:] }
+        set { d.set(newValue, forKey: "words") }
+    }
+
+    /// Lịch sử copy, mới nhất ở đầu
+    var clips: [String] {
+        get { d.stringArray(forKey: "clips") ?? [] }
+        set { d.set(newValue, forKey: "clips") }
+    }
+
+    func addClip(_ s: String) {
+        var list = clips.filter { $0 != s }
+        list.insert(s, at: 0)
+        clips = Array(list.prefix(30))
+    }
+
+    func removeClip(_ s: String) { clips = clips.filter { $0 != s } }
+
+    func removeWord(_ key: String) {
+        var w = words
+        w.removeValue(forKey: key)
+        words = w
+    }
+
+    /// "Số điện thoại" -> "sdt"
+    static func shortcut(for text: String) -> String {
+        let folded = text.replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "D")
+            .folding(options: .diacriticInsensitive, locale: nil)
+            .lowercased()
+        let initials = folded.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .compactMap { $0.first }
+        let s = String(initials)
+        if s.count >= 2 { return s }
+        return String(folded.filter { $0.isLetter || $0.isNumber }.prefix(8))
+    }
+}
