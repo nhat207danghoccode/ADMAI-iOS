@@ -32,6 +32,12 @@ struct ContentView: View {
                     Label("Trang số 123 có nút #+= để mở thêm ký hiệu [ ] { } # % ^ * € £ ¥ •", systemImage: "number")
                     Label("Gõ mưa: mưa hoặc muaw đều ra \"mưa\"", systemImage: "cloud.rain")
                 }
+                Section(header: Text("Dịch, giao diện, tiện ích")) {
+                    Label("🌐 Dịch: tự phát hiện ngôn ngữ (Việt ↔ Anh tự động hoặc chọn 22 ngôn ngữ). Bôi đen chữ hoặc gõ xong dòng rồi bấm Dịch → Thay thế / Thêm dưới / Copy", systemImage: "character.bubble")
+                    Label("🎨 Giao diện: mẫu có sẵn, chỉnh màu nền / phím / chữ / viền / nhấn, bo góc, độ đặc, ảnh nền (copy ảnh rồi bấm Dán ảnh nền)", systemImage: "paintpalette")
+                    Label("Vuốt ngang trên phím cách để dời con trỏ", systemImage: "arrow.left.and.right")
+                    Label("Aa còn có: IN HOA, in thường, Viết Hoa Chữ Đầu, Bỏ dấu tiếng Việt", systemImage: "textformat.size")
+                }
                 Section(header: Text("Thử gõ")) {
                     TextField("Chạm vào đây rồi chuyển sang VN Keyboard", text: $test)
                 }
