@@ -44,7 +44,7 @@ struct ContentView: View {
                 Section {
                     HStack {
                         Spacer()
-                        Text("Tạo bởi Nhaatj2007").font(.footnote).foregroundColor(.secondary)
+                        Text("Tạo bởi Nhat2007").font(.footnote).foregroundColor(.secondary)
                         Spacer()
                     }
                 }
