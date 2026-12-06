@@ -14,7 +14,7 @@ enum Telex {
     private static let marked: Set<String> = ["ă", "â", "ê", "ô", "ơ", "ư"]
     private static let toneKeys: [String: Int] = ["s": 1, "f": 2, "r": 3, "x": 4, "j": 5]
 
-    private enum Tag { case none, standaloneW, byW, oAfterU }
+    private enum Tag { case none, standaloneW, byW, byWUA, oAfterU }
     private struct Letter { var base: String; var upper: Bool; var tag: Tag = .none }
     private static func isVowel(_ s: String) -> Bool { rows[s] != nil }
 
@@ -39,7 +39,20 @@ enum Telex {
                 // --- phím w ---
                 if lc == "w" {
                     switch last.base {
-                    case "a": L[L.count - 1].base = "ă"; L[L.count - 1].tag = .byW; continue
+                    case "a":
+                        let n = L.count
+                        if n >= 2, L[n - 2].base == "ư", L[n - 2].tag == .byWUA {
+                            // "muaww" -> "muaw": w thứ hai hủy dấu, ra chữ w
+                            L[n - 2].base = "u"; L[n - 2].tag = .none
+                            L.append(Letter(base: "w", upper: up))
+                            continue
+                        }
+                        if n >= 2, L[n - 2].base == "u", !afterQ(L, n - 2) {
+                            // "muaw" -> "mưa", "cuaw" -> "cưa" (ua + w: w thuộc về u, không phải a)
+                            L[n - 2].base = "ư"; L[n - 2].tag = .byWUA
+                            continue
+                        }
+                        L[n - 1].base = "ă"; L[n - 1].tag = .byW; continue
                     case "u" where !afterQ(L, L.count - 1):
                         L[L.count - 1].base = "ư"; L[L.count - 1].tag = .byW; continue
                     case "o":

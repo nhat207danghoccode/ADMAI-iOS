@@ -1,13 +1,13 @@
 import UIKit
 
 // MARK: - Theme
-private extension UIColor {
+extension UIColor {
     static func dyn(_ light: UIColor, _ dark: UIColor) -> UIColor {
         UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
 }
 
-private enum Theme {
+enum Theme {
     static let background = UIColor.dyn(UIColor(red: 0.84, green: 0.86, blue: 0.91, alpha: 1),
                                         UIColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 1))
     static let key = UIColor.dyn(.white, UIColor(red: 0.29, green: 0.31, blue: 0.37, alpha: 1))
@@ -37,17 +37,26 @@ final class KeyboardViewController: UIInputViewController {
     private var raw = ""          // phím thô đang gõ (Telex)
     private var displayed = ""    // chữ đang hiển thị trong ô nhập
     private var shift = false
+    private var capsLock = false          // bấm shift 2 lần = Caps Lock
     private var numbers = false
+    private var symbolPage = false        // trang ký hiệu thứ 2 (#+=)
     private var toast: (text: String, symbol: String)?
     private var lastEdit = Date.distantPast
+    private var lastShiftTap = Date.distantPast
+    private var lastSpaceTap = Date.distantPast
+    private var spaceStreak = 0           // số lần bấm cách liên tiếp (để gõ 2 lần = dấu chấm)
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     // MARK: UI
     private let root = UIStackView()
     private let suggestionStack = UIStackView()
     private let keysStack = UIStackView()
+    private let panel = PickerPanel()
+    private var langChip: UIButton?
 
     private let letterRows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
     private let numberRows = ["1234567890", "-/:;()₫&@\"", ".,?!'%+"]
+    private let symbolRows = ["[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'…°"]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -73,12 +82,26 @@ final class KeyboardViewController: UIInputViewController {
         keysStack.distribution = .fillEqually
         root.addArrangedSubview(keysStack)
 
+        // Bảng emoji / ký tự / sticker / phông / cài đặt (ẩn cho tới khi mở)
+        panel.isHidden = true
+        panel.onInsert = { [weak self] text in self?.typeOther(text) }
+        panel.onSticker = { [weak self] sticker in self?.copySticker(sticker) }
+        panel.onFont = { [weak self] style in self?.applyFont(style) }
+        panel.onSettingChanged = { [weak self] _ in self?.settingsChanged() }
+        panel.onBack = { [weak self] in self?.hidePanel() }
+        panel.onDeleteDown = { [weak self] in self?.deleteDown() }
+        panel.onDeleteUp = { [weak self] in self?.deleteUp() }
+        root.addArrangedSubview(panel)
+
+        haptic.prepare()
         rebuildKeys()
         updateSuggestions()
+        updateAutoShift()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         // Bỏ qua thông báo do chính mình vừa chèn chữ (ngữ cảnh có thể chưa cập nhật kịp)
+        if raw.isEmpty, Date().timeIntervalSince(lastEdit) > 0.4 { updateAutoShift() }
         guard Date().timeIntervalSince(lastEdit) > 0.4, !raw.isEmpty else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         if !before.hasSuffix(displayed) {
@@ -100,7 +123,11 @@ final class KeyboardViewController: UIInputViewController {
         let star = chip("", symbol: "star.fill", tint: Theme.gold, onDelete: nil) { [weak self] in
             self?.saveSelection()
         }
-        for b in [clip, star] {
+        let lang = chip(Store.shared.flag("telex") ? "VI" : "EN", symbol: nil, tint: Theme.accent, onDelete: nil) { [weak self] in
+            self?.toggleTelex()
+        }
+        langChip = lang
+        for b in [lang, clip, star] {
             b.widthAnchor.constraint(equalToConstant: 46).isActive = true
             bar.addArrangedSubview(b)
         }
@@ -207,7 +234,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: Keys
     private func rebuildKeys() {
         keysStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let rows = numbers ? numberRows : letterRows
+        let rows = numbers ? (symbolPage ? symbolRows : numberRows) : letterRows
 
         for (i, r) in rows.enumerated() {
             let row = UIStackView()
@@ -217,13 +244,17 @@ final class KeyboardViewController: UIInputViewController {
             var letterButtons: [UIButton] = []
             if i == 2 {
                 if numbers {
-                    let spacer = UIView()           // giữ chỗ để hàng ký tự thẳng hàng
-                    spacer.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                    row.addArrangedSubview(spacer)
-                } else {
-                    let sh = key(symbol: shift ? "shift.fill" : "shift", style: .function) { [weak self] in
+                    // Chuyển qua lại giữa trang số (123) và trang ký hiệu (#+=)
+                    let pg = key(symbolPage ? "123" : "#+=", style: .function, fontSize: 15) { [weak self] in
                         guard let self = self else { return }
-                        self.shift.toggle(); self.rebuildKeys()
+                        self.symbolPage.toggle(); self.rebuildKeys()
+                    }
+                    pg.widthAnchor.constraint(equalToConstant: 46).isActive = true
+                    row.addArrangedSubview(pg)
+                } else {
+                    let icon = capsLock ? "capslock.fill" : (shift ? "shift.fill" : "shift")
+                    let sh = key(symbol: icon, style: .function) { [weak self] in
+                        self?.shiftTapped()
                     }
                     sh.widthAnchor.constraint(equalToConstant: 46).isActive = true
                     row.addArrangedSubview(sh)
@@ -261,32 +292,160 @@ final class KeyboardViewController: UIInputViewController {
         bottom.spacing = 6
 
         let mode = key(numbers ? "ABC" : "123", style: .function, fontSize: 16) { [weak self] in
-            self?.commit(); self?.numbers.toggle(); self?.rebuildKeys()
+            self?.commit(); self?.numbers.toggle(); self?.symbolPage = false; self?.rebuildKeys()
         }
+        let emoji = key("😀", style: .function, fontSize: 20) { [weak self] in self?.showPanel(.emoji) }
         let globe = key(symbol: "globe", style: .function) {}
         globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-        let space = key("Tiếng Việt", style: .normal, fontSize: 15) { [weak self] in self?.typeOther(" ") }
+        let spaceTitle = Store.shared.flag("telex") ? "Tiếng Việt" : "English"
+        let space = key(spaceTitle, style: .normal, fontSize: 15) { [weak self] in self?.spaceTapped() }
         let ret = key(symbol: "return", style: .accent) { [weak self] in self?.typeOther("\n") }
 
         let comma = key(",", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(",") }
         let dot = key(".", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(".") }
 
-        mode.widthAnchor.constraint(equalToConstant: 52).isActive = true
-        globe.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        comma.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        dot.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        ret.widthAnchor.constraint(equalToConstant: 66).isActive = true
-        for b in [mode, globe, comma, space, dot, ret] { bottom.addArrangedSubview(b) }
+        mode.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        emoji.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        globe.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        comma.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        dot.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        ret.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        for b in [mode, emoji, globe, comma, space, dot, ret] { bottom.addArrangedSubview(b) }
         keysStack.addArrangedSubview(bottom)
+    }
+
+    // MARK: Shift / Caps Lock / tự viết hoa
+    private func shiftTapped() {
+        let now = Date()
+        if capsLock {
+            capsLock = false; shift = false
+        } else if shift && now.timeIntervalSince(lastShiftTap) < 0.35 {
+            capsLock = true; shift = true            // bấm 2 lần nhanh = Caps Lock
+        } else {
+            shift.toggle()
+        }
+        lastShiftTap = now
+        rebuildKeys()
+    }
+
+    /// Tự bật Shift ở đầu ô nhập, sau ". " "! " "? " và sau xuống dòng.
+    private func updateAutoShift(context: String? = nil) {
+        guard Store.shared.flag("autoCap"), !numbers, !capsLock, raw.isEmpty, !shift else { return }
+        let ctx = context ?? (textDocumentProxy.documentContextBeforeInput ?? "")
+        var want = false
+        if ctx.isEmpty || ctx.hasSuffix("\n") {
+            want = true
+        } else if ctx.hasSuffix(" ") {
+            let trimmed = ctx.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+            if let last = trimmed.last, ".!?".contains(last) { want = true }
+        }
+        if want { shift = true; rebuildKeys() }
+    }
+
+    // MARK: Phím cách (gõ 2 lần = ". ")
+    private func spaceTapped() {
+        let now = Date()
+        if Store.shared.flag("dotSpace"), spaceStreak == 1, now.timeIntervalSince(lastSpaceTap) < 0.5 {
+            let ctx = textDocumentProxy.documentContextBeforeInput ?? ""
+            if ctx.hasSuffix(" "), let prev = ctx.dropLast().last, prev.isLetter || prev.isNumber {
+                lastEdit = Date()
+                textDocumentProxy.deleteBackward()
+                textDocumentProxy.insertText(". ")
+                spaceStreak = 2
+                lastSpaceTap = now
+                updateAutoShift(context: String(ctx.dropLast()) + ". ")
+                return
+            }
+        }
+        typeOther(" ")
+        spaceStreak = 1
+        lastSpaceTap = now
+    }
+
+    // MARK: Telex bật/tắt (VI / EN)
+    private func toggleTelex() {
+        commit()
+        Store.shared.setFlag("telex", !Store.shared.flag("telex"))
+        settingsChanged()
+    }
+
+    private func settingsChanged() {
+        langChip?.configuration?.title = Store.shared.flag("telex") ? "VI" : "EN"
+        if !Store.shared.flag("telex") { commit() }
+        rebuildKeys()
+    }
+
+    // MARK: Bảng emoji / ký tự / sticker / phông
+    private func showPanel(_ mode: PickerPanel.Mode) {
+        commit()
+        keysStack.isHidden = true
+        panel.isHidden = false
+        panel.setMode(mode)
+    }
+
+    private func hidePanel() {
+        panel.isHidden = true
+        keysStack.isHidden = false
+        updateAutoShift()
+    }
+
+    private func copySticker(_ sticker: Library.Sticker) {
+        guard hasFullAccess else {
+            toast = ("Cần bật Allow Full Access để copy sticker", "exclamationmark.circle")
+            updateSuggestions(); return
+        }
+        let image = Library.renderSticker(sticker)
+        if let data = image.pngData() {
+            UIPasteboard.general.setData(data, forPasteboardType: "public.png")
+            toast = ("Đã copy sticker — giữ ô chat rồi bấm Dán", "checkmark.circle.fill")
+        } else {
+            toast = ("Không tạo được sticker", "exclamationmark.circle")
+        }
+        updateSuggestions()
+    }
+
+    /// Đổi phông: chữ đang bôi đen, hoặc (nếu không bôi đen) dòng đang gõ trước con trỏ.
+    private func applyFont(_ style: FancyText.Style) {
+        commit()
+        lastEdit = Date()
+        let selected = textDocumentProxy.selectedText ?? ""
+        if !selected.isEmpty {
+            textDocumentProxy.insertText(FancyText.apply(style, to: selected))
+            toast = ("Đã đổi phông chữ bôi đen", "checkmark.circle.fill")
+        } else {
+            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            let line = before.components(separatedBy: "\n").last ?? ""
+            guard !line.isEmpty else {
+                toast = ("Gõ hoặc bôi đen chữ rồi chọn phông", "exclamationmark.circle")
+                updateSuggestions(); return
+            }
+            let tail = String(line.suffix(300))
+            for _ in tail { textDocumentProxy.deleteBackward() }
+            textDocumentProxy.insertText(FancyText.apply(style, to: tail))
+            toast = ("Đã đổi phông dòng đang gõ", "checkmark.circle.fill")
+        }
+        updateSuggestions()
+    }
+
+    private func tick() {
+        if hasFullAccess, Store.shared.flag("haptic") { haptic.impactOccurred() }
     }
 
     // MARK: Input handling
     private func tapChar(_ s: String) {
         guard let c = s.first else { return }
+        spaceStreak = 0
         if c.isLetter && !numbers {
-            raw += s
-            if shift { shift = false; rebuildKeys() }
-            render()
+            let wasShift = shift && !capsLock
+            if Store.shared.flag("telex") {
+                raw += s
+                if wasShift { shift = false; rebuildKeys() }
+                render()
+            } else {
+                // Tắt Telex: gõ chữ thẳng như bàn phím tiếng Anh
+                typeOther(s)
+                if wasShift { shift = false; rebuildKeys() }
+            }
         } else {
             typeOther(s)
         }
@@ -312,7 +471,10 @@ final class KeyboardViewController: UIInputViewController {
     private func typeOther(_ s: String) {
         commit()
         lastEdit = Date()
+        spaceStreak = 0
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
         textDocumentProxy.insertText(s)
+        if s == " " || s == "\n" { updateAutoShift(context: before + s) }
     }
 
     // MARK: Giữ để xóa liên tục
@@ -320,6 +482,7 @@ final class KeyboardViewController: UIInputViewController {
     private var deleteTicks = 0
 
     @objc private func deleteDown() {
+        tick()
         backspace()
         stopDeleting()
         deleteTicks = 0
@@ -388,7 +551,10 @@ final class KeyboardViewController: UIInputViewController {
             return a
         }
 
-        let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+        let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
+            self?.tick()
+            action()
+        })
         b.layer.shadowColor = UIColor.black.cgColor
         b.layer.shadowOpacity = 0.25
         b.layer.shadowOffset = CGSize(width: 0, height: 1.2)

@@ -26,6 +26,25 @@ final class Store {
 
     func removeClip(_ s: String) { clips = clips.filter { $0 != s } }
 
+    // MARK: Cài đặt bật/tắt (mặc định: bật)
+    /// Các khóa: haptic, autoCap, dotSpace, telex
+    func flag(_ key: String) -> Bool {
+        d.object(forKey: "flag." + key) == nil ? true : d.bool(forKey: "flag." + key)
+    }
+    func setFlag(_ key: String, _ value: Bool) { d.set(value, forKey: "flag." + key) }
+
+    // MARK: Emoji dùng gần đây
+    var recentEmoji: [String] {
+        get { d.stringArray(forKey: "recentEmoji") ?? [] }
+        set { d.set(newValue, forKey: "recentEmoji") }
+    }
+
+    func addRecentEmoji(_ s: String) {
+        var list = recentEmoji.filter { $0 != s }
+        list.insert(s, at: 0)
+        recentEmoji = Array(list.prefix(32))
+    }
+
     func removeWord(_ key: String) {
         var w = words
         w.removeValue(forKey: key)
