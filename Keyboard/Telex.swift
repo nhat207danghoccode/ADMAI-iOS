@@ -40,9 +40,10 @@ enum Telex {
                 if lc == "w" {
                     switch last.base {
                     case "a": L[L.count - 1].base = "ă"; L[L.count - 1].tag = .byW; continue
-                    case "u": L[L.count - 1].base = "ư"; L[L.count - 1].tag = .byW; continue
+                    case "u" where !afterQ(L, L.count - 1):
+                        L[L.count - 1].base = "ư"; L[L.count - 1].tag = .byW; continue
                     case "o":
-                        if L.count >= 2, L[L.count - 2].base == "u" {      // "uow" -> "ươ"
+                        if L.count >= 2, L[L.count - 2].base == "u", !afterQ(L, L.count - 2) {   // "uow" -> "ươ"
                             L[L.count - 2].base = "ư"; L[L.count - 2].tag = .byW
                         }
                         L[L.count - 1].base = "ơ"; L[L.count - 1].tag = .byW; continue
@@ -62,7 +63,9 @@ enum Telex {
                             L.append(Letter(base: "ư", upper: up, tag: .standaloneW))
                         }
                         continue
-                    default: break
+                    default:
+                        // w gõ muộn: "nguoiw" -> "người", "duocw" -> "dược", "thanhw" -> "thănh"
+                        if lateW(&L) { continue }
                     }
                 }
                 // --- dấu mũ / đ ---
@@ -89,6 +92,37 @@ enum Telex {
         }
         return L.map { $0.upper ? $0.base.uppercased() : $0.base }
             .joined().precomposedStringWithCanonicalMapping
+    }
+
+
+    private static func afterQ(_ L: [Letter], _ i: Int) -> Bool { i > 0 && L[i - 1].base == "q" }
+
+    /// Áp w vào cụm nguyên âm cuối của từ, dù phía sau còn phụ âm / nguyên âm khác.
+    private static func lateW(_ L: inout [Letter]) -> Bool {
+        var end = L.count - 1
+        while end >= 0, !isVowel(L[end].base) { end -= 1 }
+        guard end >= 0 else { return false }
+        var start = end
+        while start > 0, isVowel(L[start - 1].base) { start -= 1 }
+        if start < end, L[start].base == "u", afterQ(L, start) { start += 1 }   // "qu": u là phụ âm
+        if start < end {
+            for i in start..<end where L[i].base == "u" && L[i + 1].base == "o" {
+                L[i].base = "ư"; L[i].tag = .byW
+                L[i + 1].base = "ơ"; L[i + 1].tag = .byW
+                return true
+            }
+        }
+        var i = end
+        while i >= start {
+            switch L[i].base {
+            case "a": L[i].base = "ă"; L[i].tag = .byW; return true
+            case "o": L[i].base = "ơ"; L[i].tag = .byW; return true
+            case "u" where !afterQ(L, i): L[i].base = "ư"; L[i].tag = .byW; return true
+            default: break
+            }
+            i -= 1
+        }
+        return false
     }
 
     /// Quy tắc đặt dấu thanh (kiểu mới: hòa, thúy…)

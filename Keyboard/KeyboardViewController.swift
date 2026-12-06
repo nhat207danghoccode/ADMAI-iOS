@@ -47,7 +47,7 @@ final class KeyboardViewController: UIInputViewController {
     private let keysStack = UIStackView()
 
     private let letterRows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-    private let numberRows = ["1234567890", "-/:;()₫&@\"", ".,?!'"]
+    private let numberRows = ["1234567890", "-/:;()₫&@\"", ".,?!'%+"]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -216,13 +216,18 @@ final class KeyboardViewController: UIInputViewController {
 
             var letterButtons: [UIButton] = []
             if i == 2 {
-                let sh = key(symbol: shift ? "shift.fill" : "shift", style: .function) { [weak self] in
-                    guard let self = self, !self.numbers else { return }
-                    self.shift.toggle(); self.rebuildKeys()
+                if numbers {
+                    let spacer = UIView()           // giữ chỗ để hàng ký tự thẳng hàng
+                    spacer.widthAnchor.constraint(equalToConstant: 46).isActive = true
+                    row.addArrangedSubview(spacer)
+                } else {
+                    let sh = key(symbol: shift ? "shift.fill" : "shift", style: .function) { [weak self] in
+                        guard let self = self else { return }
+                        self.shift.toggle(); self.rebuildKeys()
+                    }
+                    sh.widthAnchor.constraint(equalToConstant: 46).isActive = true
+                    row.addArrangedSubview(sh)
                 }
-                if numbers { sh.isHidden = true }
-                sh.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                row.addArrangedSubview(sh)
             } else if i == 1 && !numbers {
                 row.layoutMargins = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
                 row.isLayoutMarginsRelativeArrangement = true
@@ -263,10 +268,15 @@ final class KeyboardViewController: UIInputViewController {
         let space = key("Tiếng Việt", style: .normal, fontSize: 15) { [weak self] in self?.typeOther(" ") }
         let ret = key(symbol: "return", style: .accent) { [weak self] in self?.typeOther("\n") }
 
-        mode.widthAnchor.constraint(equalToConstant: 58).isActive = true
-        globe.widthAnchor.constraint(equalToConstant: 50).isActive = true
-        ret.widthAnchor.constraint(equalToConstant: 70).isActive = true
-        for b in [mode, globe, space, ret] { bottom.addArrangedSubview(b) }
+        let comma = key(",", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(",") }
+        let dot = key(".", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(".") }
+
+        mode.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        globe.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        comma.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        dot.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        ret.widthAnchor.constraint(equalToConstant: 66).isActive = true
+        for b in [mode, globe, comma, space, dot, ret] { bottom.addArrangedSubview(b) }
         keysStack.addArrangedSubview(bottom)
     }
 
@@ -284,9 +294,12 @@ final class KeyboardViewController: UIInputViewController {
 
     private func render() {
         lastEdit = Date()
-        for _ in displayed { textDocumentProxy.deleteBackward() }
         let new = Telex.convert(raw)
-        textDocumentProxy.insertText(new)
+        let old = Array(displayed), nw = Array(new)
+        var p = 0
+        while p < old.count, p < nw.count, old[p] == nw[p] { p += 1 }   // giữ phần đầu không đổi
+        for _ in 0..<(old.count - p) { textDocumentProxy.deleteBackward() }
+        if p < nw.count { textDocumentProxy.insertText(String(nw[p...])) }
         displayed = new
         updateSuggestions()
     }
@@ -340,11 +353,7 @@ final class KeyboardViewController: UIInputViewController {
         lastEdit = Date()
         if !raw.isEmpty {
             raw.removeLast()
-            if raw.isEmpty {
-                for _ in displayed { textDocumentProxy.deleteBackward() }
-                displayed = ""
-                updateSuggestions()
-            } else { render() }
+            render()
         } else {
             textDocumentProxy.deleteBackward()
         }
