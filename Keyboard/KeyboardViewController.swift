@@ -1,11 +1,35 @@
 import UIKit
 
+// MARK: - Theme
+private extension UIColor {
+    static func dyn(_ light: UIColor, _ dark: UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+}
+
+private enum Theme {
+    static let background = UIColor.dyn(UIColor(red: 0.84, green: 0.86, blue: 0.91, alpha: 1),
+                                        UIColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 1))
+    static let key = UIColor.dyn(.white, UIColor(red: 0.29, green: 0.31, blue: 0.37, alpha: 1))
+    static let keyPressed = UIColor.dyn(UIColor(red: 0.80, green: 0.83, blue: 0.90, alpha: 1),
+                                        UIColor(red: 0.42, green: 0.45, blue: 0.53, alpha: 1))
+    static let function = UIColor.dyn(UIColor(red: 0.68, green: 0.72, blue: 0.80, alpha: 1),
+                                      UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1))
+    static let functionPressed = UIColor.dyn(UIColor(red: 0.58, green: 0.62, blue: 0.71, alpha: 1),
+                                             UIColor(red: 0.30, green: 0.33, blue: 0.40, alpha: 1))
+    static let accent = UIColor(red: 0.17, green: 0.48, blue: 0.98, alpha: 1)
+    static let accentPressed = UIColor(red: 0.10, green: 0.36, blue: 0.80, alpha: 1)
+    static let chip = UIColor.dyn(UIColor(white: 1, alpha: 0.85), UIColor(white: 1, alpha: 0.14))
+    static let gold = UIColor(red: 1.0, green: 0.78, blue: 0.20, alpha: 1)
+}
+
 final class KeyboardViewController: UIInputViewController {
 
     private struct Suggestion {
         var label: String
         var text: String
         var addSpace: Bool
+        var symbol: String?
         var onDelete: (() -> Void)?
     }
 
@@ -14,7 +38,8 @@ final class KeyboardViewController: UIInputViewController {
     private var displayed = ""    // chữ đang hiển thị trong ô nhập
     private var shift = false
     private var numbers = false
-    private var toast: String?
+    private var toast: (text: String, symbol: String)?
+    private var lastEdit = Date.distantPast
 
     // MARK: UI
     private let root = UIStackView()
@@ -26,25 +51,25 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemGray5
+        view.backgroundColor = Theme.background
 
         root.axis = .vertical
-        root.spacing = 6
+        root.spacing = 7
         root.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(root)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
-            root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
+            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 7),
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -7),
             root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
             root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4)
         ])
-        let h = view.heightAnchor.constraint(equalToConstant: 270)
+        let h = view.heightAnchor.constraint(equalToConstant: 276)
         h.priority = UILayoutPriority(999)
         h.isActive = true
 
         buildSuggestionBar()
         keysStack.axis = .vertical
-        keysStack.spacing = 6
+        keysStack.spacing = 8
         keysStack.distribution = .fillEqually
         root.addArrangedSubview(keysStack)
 
@@ -53,8 +78,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
+        // Bỏ qua thông báo do chính mình vừa chèn chữ (ngữ cảnh có thể chưa cập nhật kịp)
+        guard Date().timeIntervalSince(lastEdit) > 0.4, !raw.isEmpty else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        if !raw.isEmpty, !before.hasSuffix(displayed) {
+        if !before.hasSuffix(displayed) {
             raw = ""; displayed = ""
             updateSuggestions()
         }
@@ -65,10 +92,14 @@ final class KeyboardViewController: UIInputViewController {
         let bar = UIStackView()
         bar.axis = .horizontal
         bar.spacing = 6
-        bar.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        bar.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
-        let clip = chip("📋", filled: true, onDelete: nil) { [weak self] in self?.saveClipboard() }
-        let star = chip("⭐", filled: true, onDelete: nil) { [weak self] in self?.saveSelection() }
+        let clip = chip("", symbol: "doc.on.clipboard", tint: Theme.accent, onDelete: nil) { [weak self] in
+            self?.saveClipboard()
+        }
+        let star = chip("", symbol: "star.fill", tint: Theme.gold, onDelete: nil) { [weak self] in
+            self?.saveSelection()
+        }
         for b in [clip, star] {
             b.widthAnchor.constraint(equalToConstant: 46).isActive = true
             bar.addArrangedSubview(b)
@@ -96,7 +127,7 @@ final class KeyboardViewController: UIInputViewController {
         var items: [Suggestion] = []
 
         if let t = toast {
-            items.append(Suggestion(label: t, text: "", addSpace: false, onDelete: nil))
+            items.append(Suggestion(label: t.text, text: "", addSpace: false, symbol: t.symbol, onDelete: nil))
             toast = nil
         }
 
@@ -104,32 +135,32 @@ final class KeyboardViewController: UIInputViewController {
         if raw.isEmpty {
             for c in store.clips.prefix(12) {
                 let short = String(c.replacingOccurrences(of: "\n", with: " ").prefix(20))
-                items.append(Suggestion(label: short, text: c, addSpace: false,
+                items.append(Suggestion(label: short, text: c, addSpace: false, symbol: "doc.on.doc",
                                         onDelete: { store.removeClip(c) }))
             }
             for (k, v) in store.words.sorted(by: { $0.key < $1.key }) {
-                items.append(Suggestion(label: "⭐ " + k, text: v, addSpace: true,
+                items.append(Suggestion(label: k, text: v, addSpace: true, symbol: "star.fill",
                                         onDelete: { store.removeWord(k) }))
             }
             if items.isEmpty {
-                let msg = hasFullAccess ? "Bấm 📋 để lưu copy, bôi đen + ⭐ để lưu từ khóa"
-                                        : "Bật Allow Full Access để lưu copy"
-                items.append(Suggestion(label: msg, text: "", addSpace: false, onDelete: nil))
+                let msg = hasFullAccess ? "VN Keyboard · Nhaatj2007" : "Bật Allow Full Access để lưu copy"
+                items.append(Suggestion(label: msg, text: "", addSpace: false, symbol: "keyboard", onDelete: nil))
             }
         } else {
             let key = raw.lowercased(), word = displayed.lowercased()
-            items.append(Suggestion(label: displayed, text: displayed, addSpace: true, onDelete: nil))
+            items.append(Suggestion(label: displayed, text: displayed, addSpace: true, symbol: nil, onDelete: nil))
             for (k, v) in store.words.sorted(by: { $0.key < $1.key }) {
                 let kl = k.lowercased()
                 if kl.hasPrefix(key) || kl.hasPrefix(word) || v.lowercased().hasPrefix(word) {
-                    items.append(Suggestion(label: v, text: v, addSpace: true,
+                    items.append(Suggestion(label: v, text: v, addSpace: true, symbol: "star.fill",
                                             onDelete: { store.removeWord(k) }))
                 }
             }
         }
 
         for it in items {
-            let b = chip(it.label, filled: false, onDelete: it.onDelete) { [weak self] in
+            let tint: UIColor = (it.symbol == "star.fill") ? Theme.gold : Theme.accent
+            let b = chip(it.label, symbol: it.symbol, tint: tint, onDelete: it.onDelete) { [weak self] in
                 guard !it.text.isEmpty else { return }
                 self?.pick(it.text, addSpace: it.addSpace)
             }
@@ -138,6 +169,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func pick(_ text: String, addSpace: Bool) {
+        lastEdit = Date()
         for _ in displayed { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(text + (addSpace ? " " : ""))
         raw = ""; displayed = ""
@@ -146,14 +178,14 @@ final class KeyboardViewController: UIInputViewController {
 
     private func saveClipboard() {
         guard hasFullAccess else {
-            toast = "Cần bật Allow Full Access"
+            toast = ("Cần bật Allow Full Access", "exclamationmark.circle")
             updateSuggestions(); return
         }
         if let s = UIPasteboard.general.string, !s.isEmpty {
             Store.shared.addClip(s)
-            toast = "Đã lưu copy"
+            toast = ("Đã lưu copy", "checkmark.circle.fill")
         } else {
-            toast = "Clipboard trống"
+            toast = ("Clipboard trống", "exclamationmark.circle")
         }
         updateSuggestions()
     }
@@ -161,14 +193,14 @@ final class KeyboardViewController: UIInputViewController {
     private func saveSelection() {
         let text = (textDocumentProxy.selectedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            toast = "Bôi đen chữ rồi bấm ⭐"
+            toast = ("Bôi đen chữ rồi bấm ngôi sao", "exclamationmark.circle")
             updateSuggestions(); return
         }
         let key = Store.shortcut(for: text)
         var w = Store.shared.words
         w[key] = text
         Store.shared.words = w
-        toast = "Đã lưu: \(key)"
+        toast = ("Đã lưu: \(key)", "checkmark.circle.fill")
         updateSuggestions()
     }
 
@@ -180,14 +212,15 @@ final class KeyboardViewController: UIInputViewController {
         for (i, r) in rows.enumerated() {
             let row = UIStackView()
             row.axis = .horizontal
-            row.spacing = 5
+            row.spacing = 6
 
             var letterButtons: [UIButton] = []
             if i == 2 {
-                let sh = key(numbers ? "" : (shift ? "⬆︎" : "⇧"), bg: .systemGray3) { [weak self] in
+                let sh = key(symbol: shift ? "shift.fill" : "shift", style: .function) { [weak self] in
                     guard let self = self, !self.numbers else { return }
                     self.shift.toggle(); self.rebuildKeys()
                 }
+                if numbers { sh.isHidden = true }
                 sh.widthAnchor.constraint(equalToConstant: 46).isActive = true
                 row.addArrangedSubview(sh)
             } else if i == 1 && !numbers {
@@ -198,7 +231,7 @@ final class KeyboardViewController: UIInputViewController {
             for ch in r {
                 let s = String(ch)
                 let title = (!numbers && shift) ? s.uppercased() : s
-                let b = key(title) { [weak self] in self?.tapChar(title) }
+                let b = key(title, style: .normal) { [weak self] in self?.tapChar(title) }
                 letterButtons.append(b)
                 row.addArrangedSubview(b)
             }
@@ -207,7 +240,11 @@ final class KeyboardViewController: UIInputViewController {
             }
 
             if i == 2 {
-                let del = key("⌫", bg: .systemGray3) { [weak self] in self?.backspace() }
+                // Xóa 1 lần khi chạm xuống, giữ lâu thì xóa liên tục (xử lý bằng touchDown/touchUp)
+                let del = key(symbol: "delete.left", style: .function) {}
+                del.addTarget(self, action: #selector(deleteDown), for: .touchDown)
+                del.addTarget(self, action: #selector(deleteUp),
+                              for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
                 del.widthAnchor.constraint(equalToConstant: 46).isActive = true
                 row.addArrangedSubview(del)
             }
@@ -216,17 +253,19 @@ final class KeyboardViewController: UIInputViewController {
 
         let bottom = UIStackView()
         bottom.axis = .horizontal
-        bottom.spacing = 5
+        bottom.spacing = 6
 
-        let mode = key(numbers ? "ABC" : "123", bg: .systemGray3) { [weak self] in
+        let mode = key(numbers ? "ABC" : "123", style: .function, fontSize: 16) { [weak self] in
             self?.commit(); self?.numbers.toggle(); self?.rebuildKeys()
         }
-        let globe = key("🌐", bg: .systemGray3) {}
+        let globe = key(symbol: "globe", style: .function) {}
         globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-        let space = key("dấu cách") { [weak self] in self?.typeOther(" ") }
-        let ret = key("↵", bg: .systemGray3) { [weak self] in self?.typeOther("\n") }
+        let space = key("Tiếng Việt", style: .normal, fontSize: 15) { [weak self] in self?.typeOther(" ") }
+        let ret = key(symbol: "return", style: .accent) { [weak self] in self?.typeOther("\n") }
 
-        for b in [mode, globe, ret] { b.widthAnchor.constraint(equalToConstant: 64).isActive = true }
+        mode.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        globe.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        ret.widthAnchor.constraint(equalToConstant: 70).isActive = true
         for b in [mode, globe, space, ret] { bottom.addArrangedSubview(b) }
         keysStack.addArrangedSubview(bottom)
     }
@@ -244,6 +283,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func render() {
+        lastEdit = Date()
         for _ in displayed { textDocumentProxy.deleteBackward() }
         let new = Telex.convert(raw)
         textDocumentProxy.insertText(new)
@@ -258,10 +298,46 @@ final class KeyboardViewController: UIInputViewController {
 
     private func typeOther(_ s: String) {
         commit()
+        lastEdit = Date()
         textDocumentProxy.insertText(s)
     }
 
+    // MARK: Giữ để xóa liên tục
+    private var deleteTimer: Timer?
+    private var deleteTicks = 0
+
+    @objc private func deleteDown() {
+        backspace()
+        stopDeleting()
+        deleteTicks = 0
+        deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            self?.startRepeatDelete()
+        }
+    }
+
+    private func startRepeatDelete() {
+        deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.deleteTicks += 1
+            self.backspace()
+            if self.deleteTicks > 12 { self.backspace() }   // giữ lâu thì xóa nhanh hơn
+        }
+    }
+
+    @objc private func deleteUp() { stopDeleting() }
+
+    private func stopDeleting() {
+        deleteTimer?.invalidate()
+        deleteTimer = nil
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopDeleting()
+    }
+
     private func backspace() {
+        lastEdit = Date()
         if !raw.isEmpty {
             raw.removeLast()
             if raw.isEmpty {
@@ -274,31 +350,64 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // MARK: Helpers
-    private func key(_ title: String, bg: UIColor = .systemBackground, action: @escaping () -> Void) -> UIButton {
+    // MARK: Components
+    private enum KeyStyle { case normal, function, accent }
+
+    private func key(_ title: String? = nil, symbol: String? = nil, style: KeyStyle,
+                     fontSize: CGFloat = 22, action: @escaping () -> Void) -> UIButton {
+        let bg: UIColor, pressed: UIColor, fg: UIColor
+        switch style {
+        case .normal:   bg = Theme.key;      pressed = Theme.keyPressed;      fg = .label
+        case .function: bg = Theme.function; pressed = Theme.functionPressed; fg = .label
+        case .accent:   bg = Theme.accent;   pressed = Theme.accentPressed;   fg = .white
+        }
+
         var c = UIButton.Configuration.filled()
         c.title = title
+        if let s = symbol {
+            c.image = UIImage(systemName: s)
+            c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        }
         c.baseBackgroundColor = bg
-        c.baseForegroundColor = .label
-        c.cornerStyle = .medium
+        c.baseForegroundColor = fg
+        c.cornerStyle = .fixed
+        c.background.cornerRadius = 10
         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
             var a = attrs
-            a.font = UIFont.systemFont(ofSize: 20)
+            a.font = UIFont.systemFont(ofSize: fontSize, weight: .regular)
             return a
         }
-        return UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+
+        let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+        b.layer.shadowColor = UIColor.black.cgColor
+        b.layer.shadowOpacity = 0.25
+        b.layer.shadowOffset = CGSize(width: 0, height: 1.2)
+        b.layer.shadowRadius = 0.6
+        b.configurationUpdateHandler = { btn in
+            var cfg = btn.configuration
+            cfg?.baseBackgroundColor = btn.isHighlighted ? pressed : bg
+            btn.configuration = cfg
+        }
+        return b
     }
 
-    private func chip(_ title: String, filled: Bool, onDelete: (() -> Void)?,
+    private func chip(_ title: String, symbol: String?, tint: UIColor, onDelete: (() -> Void)?,
                       action: @escaping () -> Void) -> UIButton {
-        var c: UIButton.Configuration = filled ? .filled() : .gray()
-        c.title = title
-        c.cornerStyle = .capsule
+        var c = UIButton.Configuration.filled()
+        if !title.isEmpty { c.title = title }
+        if let s = symbol {
+            c.image = UIImage(systemName: s)?.withTintColor(tint, renderingMode: .alwaysOriginal)
+            c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            c.imagePadding = 6
+        }
+        c.baseBackgroundColor = Theme.chip
         c.baseForegroundColor = .label
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
             var a = attrs
-            a.font = UIFont.systemFont(ofSize: 15)
+            a.font = UIFont.systemFont(ofSize: 15, weight: .medium)
             return a
         }
         let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
