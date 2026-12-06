@@ -57,12 +57,18 @@ final class Store {
         clips = Array(list.prefix(30))
     }
 
+    /// changeCount của clipboard lần cuối đã xét (để không lưu trùng khi tự lưu)
+    var lastPasteboardCount: Int {
+        get { d.integer(forKey: "pbCount") }
+        set { d.set(newValue, forKey: "pbCount") }
+    }
+
     func removeClip(_ s: String) { clips = clips.filter { $0 != s } }
 
     // MARK: Cài đặt bật/tắt (mặc định: bật)
     private var flagCache: [String: Bool] = [:]
 
-    /// Các khóa: haptic, autoCap, dotSpace, telex
+    /// Các khóa: haptic, autoCap, dotSpace, telex, autoClip
     func flag(_ key: String) -> Bool {
         if let v = flagCache[key] { return v }
         let v = d.object(forKey: "flag." + key) == nil ? true : d.bool(forKey: "flag." + key)

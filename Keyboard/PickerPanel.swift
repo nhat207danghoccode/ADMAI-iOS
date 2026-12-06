@@ -2,12 +2,14 @@ import UIKit
 
 /// Bảng chọn thay cho phần phím chữ: Emoji · Ký tự đặc biệt · Kaomoji · Sticker · Phông · (Dịch) · Giao diện · Cài đặt.
 /// Nhẹ hơn bản cũ: ô lưới tự chia khung (không Auto Layout), không co chữ tự động ở ô emoji, nút dùng icon SVG.
-final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
+final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDelegate, UIGestureRecognizerDelegate {
 
-    enum Mode: Int { case emoji, symbols, kaomoji, sticker, font, theme, settings }
+    enum Mode: Int { case emoji, symbols, kaomoji, sticker, font, clips, words, theme, settings }
 
     // Callback cho bàn phím chính
     var onInsert: ((String) -> Void)?
+    /// Chọn 1 mục trong kho copy / từ khóa: chèn rồi đóng bảng
+    var onPick: ((String) -> Void)?
     var onSticker: ((Library.Sticker) -> Void)?
     var onFont: ((FancyText.Style) -> Void)?
     var onSettingChanged: ((String) -> Void)?
@@ -24,6 +26,9 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         var caption: String? = nil
         var icon: IconName? = nil
         var iconOn = false
+        var iconTint: UIColor? = nil
+        var payload: String? = nil          // nội dung chèn (kho copy / từ khóa)
+        var onDelete: (() -> Void)? = nil   // có nút xóa ở cuối dòng
     }
     private var items: [Item] = []
     private var cachedCategories: [Library.Category] = []
@@ -32,20 +37,26 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         ("haptic", "Rung khi gõ phím"),
         ("autoCap", "Tự viết hoa đầu câu"),
         ("dotSpace", "Bấm cách 2 lần = dấu chấm"),
-        ("telex", "Gõ Telex (tắt = gõ tiếng Anh)")
+        ("telex", "Gõ Telex (tắt = gõ tiếng Anh)"),
+        ("autoClip", "Tự lưu nội dung đã copy")
     ]
 
     /// Thanh dưới: (icon, chế độ) – chế độ nil = mở ô dịch
     private let tabs: [(icon: IconName, mode: Mode?)] = [
         (.smile, .emoji), (.omega, .symbols), (.kaomoji, .kaomoji), (.sticker, .sticker),
-        (.fontAa, .font), (.translate, nil), (.palette, .theme), (.sliders, .settings)
+        (.fontAa, .font), (.clipboard, .clips), (.star, .words),
+        (.translate, nil), (.palette, .theme), (.sliders, .settings)
     ]
+
+    /// Thứ tự khi vuốt ngang qua lại giữa các mục (bỏ qua Giao diện vì có thanh trượt)
+    private var swipeOrder: [Mode] { tabs.compactMap { $0.mode }.filter { $0 != .theme } }
 
     private let catScroll = UIScrollView()
     private let catStack = UIStackView()
     private var catButtons: [UIButton] = []
     private var collection: UICollectionView!
     private let flow = UICollectionViewFlowLayout()
+    private let modeScroll = UIScrollView()
     private let modeStack = UIStackView()
     private var modeButtons: [UIButton] = []
     private var lastWidth: CGFloat = 0
@@ -106,6 +117,13 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         collection.showsVerticalScrollIndicator = false
         collection.delaysContentTouches = false
         collection.isPrefetchingEnabled = false
+        // Vuốt ngang để chuyển nhóm emoji / chuyển mục
+        for dir in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let g = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
+            g.direction = dir
+            g.delegate = self
+            collection.addGestureRecognizer(g)
+        }
         column.addArrangedSubview(collection)
         themeView.isHidden = true
         column.addArrangedSubview(themeView)
@@ -122,11 +140,22 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         bottom.addArrangedSubview(back)
         backButton = back
 
+        modeScroll.showsHorizontalScrollIndicator = false
+        modeScroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
         modeStack.axis = .horizontal
-        modeStack.distribution = .fillEqually
         modeStack.spacing = 2
+        modeStack.translatesAutoresizingMaskIntoConstraints = false
+        modeScroll.addSubview(modeStack)
+        NSLayoutConstraint.activate([
+            modeStack.topAnchor.constraint(equalTo: modeScroll.contentLayoutGuide.topAnchor),
+            modeStack.bottomAnchor.constraint(equalTo: modeScroll.contentLayoutGuide.bottomAnchor),
+            modeStack.leadingAnchor.constraint(equalTo: modeScroll.contentLayoutGuide.leadingAnchor),
+            modeStack.trailingAnchor.constraint(equalTo: modeScroll.contentLayoutGuide.trailingAnchor),
+            modeStack.heightAnchor.constraint(equalTo: modeScroll.frameLayoutGuide.heightAnchor)
+        ])
         for (i, t) in tabs.enumerated() {
             let b = barButton(icon: t.icon, bg: .clear)
+            b.widthAnchor.constraint(equalToConstant: 40).isActive = true
             b.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 if let m = t.mode { self.setMode(m) } else { self.onTranslate?() }
@@ -135,7 +164,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
             modeButtons.append(b)
             modeStack.addArrangedSubview(b)
         }
-        bottom.addArrangedSubview(modeStack)
+        bottom.addArrangedSubview(modeScroll)
 
         let del = barButton(icon: .backspace, bg: Theme.function)
         del.widthAnchor.constraint(equalToConstant: 46).isActive = true
@@ -165,15 +194,77 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     }
 
     // MARK: Chế độ & danh mục
-    func setMode(_ m: Mode) {
+    func setMode(_ m: Mode, startAtEnd: Bool = false) {
         mode = m
         category = 0
         collection.isHidden = (m == .theme)
         themeView.isHidden = (m != .theme)
         updateTabHighlight()
         reloadCategories()
+        if startAtEnd, !cachedCategories.isEmpty {      // vuốt lùi: vào nhóm cuối của mục trước
+            category = cachedCategories.count - 1
+            highlightCategory()
+        }
         applyItemSize()
         reloadGrid()
+        DispatchQueue.main.async { [weak self] in
+            self?.revealTab()
+            self?.revealCategory()
+        }
+    }
+
+    /// Kho copy vừa có mục mới (tự lưu) → làm mới nếu đang mở.
+    func clipsChanged() {
+        if mode == .clips { reloadGrid(keepOffset: true) }
+    }
+
+    // MARK: Vuốt ngang
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    @objc private func swiped(_ g: UISwipeGestureRecognizer) {
+        step(g.direction == .left ? 1 : -1)
+    }
+
+    /// d = +1: sang phải (nhóm/mục kế tiếp), -1: về trước.
+    private func step(_ d: Int) {
+        let n = cachedCategories.count
+        if n > 0, category + d >= 0, category + d < n {
+            category += d
+            highlightCategory()
+            revealCategory()
+            reloadGrid()
+            slide(d)
+            return
+        }
+        let order = swipeOrder
+        guard let idx = order.firstIndex(of: mode), order.indices.contains(idx + d) else { return }
+        setMode(order[idx + d], startAtEnd: d < 0)
+        slide(d)
+    }
+
+    private func slide(_ d: Int) {
+        collection.layer.removeAllAnimations()
+        collection.transform = CGAffineTransform(translationX: CGFloat(d) * 70, y: 0)
+        collection.alpha = 0.2
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.collection.transform = .identity
+            self.collection.alpha = 1
+        }
+    }
+
+    private func revealTab() {
+        guard let i = tabs.firstIndex(where: { $0.mode == mode }), i < modeButtons.count else { return }
+        let f = modeButtons[i].frame
+        guard f.width > 0 else { return }
+        modeScroll.scrollRectToVisible(f.insetBy(dx: -44, dy: 0), animated: true)
+    }
+
+    private func revealCategory() {
+        guard category < catButtons.count else { return }
+        let f = catButtons[category].frame
+        guard f.width > 0 else { return }
+        catScroll.scrollRectToVisible(f.insetBy(dx: -50, dy: 0), animated: true)
     }
 
     /// Áp lại màu sau khi đổi giao diện.
@@ -237,7 +328,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
 
     private static var fontPreview: [Item] = []
 
-    private func reloadGrid() {
+    private func reloadGrid(keepOffset: Bool = false) {
         switch mode {
         case .emoji, .symbols:
             if cachedCategories.isEmpty { items = [] } else {
@@ -256,6 +347,37 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
                 }
             }
             items = PickerPanel.fontPreview
+        case .clips:
+            let clips = Store.shared.clips
+            if clips.isEmpty {
+                let msg = Store.shared.flag("autoClip")
+                    ? "Chưa có gì. Cứ copy chữ ở đâu cũng được, bàn phím tự lưu vào đây."
+                    : "Chưa có gì. Bật “Tự lưu nội dung đã copy” trong Cài đặt."
+                items = [Item(text: msg, icon: .clipboard)]
+            } else {
+                items = clips.map { c in
+                    Item(text: c.replacingOccurrences(of: "\n", with: " ⏎ "), icon: .copy, payload: c,
+                         onDelete: { [weak self] in
+                            Store.shared.removeClip(c)
+                            self?.reloadGrid(keepOffset: true)
+                         })
+                }
+            }
+        case .words:
+            let words = Store.shared.sortedWords
+            if words.isEmpty {
+                items = [Item(text: "Chưa có từ khóa. Bôi đen chữ trong ô chat rồi bấm ⭐ để lưu; sau này gõ tắt sẽ hiện gợi ý.",
+                              icon: .star, iconTint: Theme.gold)]
+            } else {
+                items = words.map { w in
+                    Item(text: w.key + "  →  " + w.value.replacingOccurrences(of: "\n", with: " ⏎ "),
+                         icon: .star, iconTint: Theme.gold, payload: w.value + " ",
+                         onDelete: { [weak self] in
+                            Store.shared.removeWord(w.key)
+                            self?.reloadGrid(keepOffset: true)
+                         })
+                }
+            }
         case .theme:
             items = []
         case .settings:
@@ -265,7 +387,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
             }
         }
         collection.reloadData()
-        collection.setContentOffset(.zero, animated: false)
+        if !keepOffset { collection.setContentOffset(.zero, animated: false) }
     }
 
     // MARK: Kích thước ô theo chế độ
@@ -275,7 +397,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return 2
         case .sticker: return 4
         case .font: return 2
-        case .settings, .theme: return 1
+        case .settings, .theme, .clips, .words: return 1
         }
     }
 
@@ -287,6 +409,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .sticker: return 66
         case .font: return 52
         case .settings, .theme: return 46
+        case .clips, .words: return 50
         }
     }
 
@@ -298,6 +421,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .sticker: return .systemFont(ofSize: 30)
         case .font: return .systemFont(ofSize: 15)
         case .settings, .theme: return .systemFont(ofSize: 16)
+        case .clips, .words: return .systemFont(ofSize: 15)
         }
     }
 
@@ -325,9 +449,11 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         let cell = cv.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! GridCell
         let it = items[indexPath.item]
         let shrink = (mode == .kaomoji || mode == .font || mode == .sticker)
+        let list = (mode == .clips || mode == .words)
         cell.configure(text: it.text, caption: it.caption, font: cellFont,
-                       leftAligned: mode == .settings, shrink: shrink,
-                       icon: it.icon, iconOn: it.iconOn)
+                       leftAligned: mode == .settings || list, shrink: shrink,
+                       icon: it.icon, iconTint: it.iconTint ?? (it.iconOn ? Theme.accent : Theme.secondaryText),
+                       lines: list ? 2 : 0, onDelete: it.onDelete)
         return cell
     }
 
@@ -345,13 +471,15 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
             if i < Library.stickers.count { onSticker?(Library.stickers[i]) }
         case .font:
             if i < FancyText.styles.count { onFont?(FancyText.styles[i]) }
+        case .clips, .words:
+            if let p = items[i].payload { onPick?(p) }
         case .theme:
             break
         case .settings:
             let key = settingsList[i].key
             Store.shared.setFlag(key, !Store.shared.flag(key))
             onSettingChanged?(key)
-            reloadGrid()
+            reloadGrid(keepOffset: true)
         }
     }
 }
@@ -360,7 +488,10 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
 private final class GridCell: UICollectionViewCell {
     private let label = UILabel()
     private let iconView = UIImageView()
+    private let deleteButton = UIButton(type: .custom)
     private var hasIcon = false
+    private var hasDelete = false
+    private var onDelete: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -368,8 +499,11 @@ private final class GridCell: UICollectionViewCell {
         label.numberOfLines = 0
         label.textAlignment = .center
         iconView.contentMode = .center
+        deleteButton.setImage(Icon.image(.close, size: 16), for: .normal)
+        deleteButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
         contentView.addSubview(label)
         contentView.addSubview(iconView)
+        contentView.addSubview(deleteButton)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -381,22 +515,30 @@ private final class GridCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let b = contentView.bounds
+        let right: CGFloat = hasDelete ? 44 : 0
+        deleteButton.frame = CGRect(x: b.width - 44, y: 0, width: 44, height: b.height)
         if hasIcon {
             iconView.frame = CGRect(x: 10, y: (b.height - 24) / 2, width: 24, height: 24)
-            label.frame = CGRect(x: 42, y: 0, width: max(0, b.width - 50), height: b.height)
+            label.frame = CGRect(x: 42, y: 0, width: max(0, b.width - 50 - right), height: b.height)
         } else {
             label.frame = b.insetBy(dx: 4, dy: 0)
         }
     }
 
     func configure(text: String, caption: String?, font: UIFont, leftAligned: Bool, shrink: Bool,
-                   icon: IconName?, iconOn: Bool) {
+                   icon: IconName?, iconTint: UIColor, lines: Int, onDelete: (() -> Void)?) {
         hasIcon = icon != nil
         iconView.isHidden = !hasIcon
         if let icon = icon {
             iconView.image = Icon.image(icon, size: 22)
-            iconView.tintColor = iconOn ? Theme.accent : Theme.secondaryText
+            iconView.tintColor = iconTint
         }
+        self.onDelete = onDelete
+        hasDelete = onDelete != nil
+        deleteButton.isHidden = !hasDelete
+        deleteButton.tintColor = Theme.secondaryText
+        label.numberOfLines = lines
+        label.lineBreakMode = .byTruncatingTail
         label.textAlignment = leftAligned ? .left : .center
         label.adjustsFontSizeToFitWidth = shrink
         label.minimumScaleFactor = shrink ? 0.6 : 1

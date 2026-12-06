@@ -120,6 +120,10 @@ final class KeyboardViewController: UIInputViewController {
         let p = PickerPanel()
         p.isHidden = true
         p.onInsert = { [weak self] text in self?.typeOther(text) }
+        p.onPick = { [weak self] text in
+            self?.typeOther(text)
+            self?.hidePanel()
+        }
         p.onSticker = { [weak self] sticker in self?.copySticker(sticker) }
         p.onFont = { [weak self] style in self?.applyFont(style) }
         p.onSettingChanged = { [weak self] _ in self?.settingsChanged() }
@@ -218,12 +222,15 @@ final class KeyboardViewController: UIInputViewController {
         root.addArrangedSubview(keysContainer)
 
         haptic.prepare()
+        NotificationCenter.default.addObserver(self, selector: #selector(pasteboardChanged),
+                                               name: UIPasteboard.changedNotification, object: nil)
         applyTheme()
         showPage()
         updateAutoShift()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
+        autoSaveClipboard()
         guard !translateActive else { return }
         // Bỏ qua thông báo do chính mình vừa chèn chữ (ngữ cảnh có thể chưa cập nhật kịp)
         if raw.isEmpty, Date().timeIntervalSince(lastEdit) > 0.4 { updateAutoShift() }
@@ -268,9 +275,9 @@ final class KeyboardViewController: UIInputViewController {
         let lang = ChipButton()
         lang.onTap = { [weak self] in self?.toggleTelex() }
         let clip = ChipButton()
-        clip.onTap = { [weak self] in self?.saveClipboard() }
+        clip.onTap = { [weak self] in self?.togglePanel(.clips) }
         let star = ChipButton()
-        star.onTap = { [weak self] in self?.saveSelection() }
+        star.onTap = { [weak self] in self?.starTapped() }
         let tr = ChipButton()
         tr.onTap = { [weak self] in self?.openTranslate() }
         langChip = lang; clipChip = clip; starChip = star; translateChip = tr
@@ -306,17 +313,9 @@ final class KeyboardViewController: UIInputViewController {
 
         let store = Store.shared
         if raw.isEmpty {
-            for c in store.clips.prefix(12) {
-                let short = String(c.replacingOccurrences(of: "\n", with: " ").prefix(20))
-                items.append(Suggestion(label: short, text: c, addSpace: false, icon: .copy,
-                                        onDelete: { store.removeClip(c) }))
-            }
-            for (k, v) in store.sortedWords {
-                items.append(Suggestion(label: k, text: v, addSpace: true, icon: .star,
-                                        onDelete: { store.removeWord(k) }))
-            }
+            // Kho copy & từ khóa nằm trong khung riêng (nút clipboard / ngôi sao), không hiện ở thanh gợi ý nữa
             if items.isEmpty {
-                let msg = hasFullAccess ? "VN Keyboard · Nhat2007" : "Bật Allow Full Access để lưu copy"
+                let msg = hasFullAccess ? "VN Keyboard · Nhat2007" : "Bật Allow Full Access để tự lưu copy"
                 items.append(Suggestion(label: msg, text: "", addSpace: false, icon: .keyboard, onDelete: nil))
             }
         } else {
@@ -364,16 +363,35 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func saveClipboard() {
-        guard hasFullAccess else {
-            notify("Cần bật Allow Full Access", .alertCircle); return
-        }
-        if let s = UIPasteboard.general.string, !s.isEmpty {
-            Store.shared.addClip(s)
-            notify("Đã lưu copy", .checkCircle)
-        } else {
-            notify("Clipboard trống", .alertCircle)
-        }
+    // MARK: Tự lưu clipboard
+    private var lastClipCheck = Date.distantPast
+
+    /// Mỗi khi clipboard đổi (copy ở bất kỳ app nào) thì tự lưu vào kho copy. Bỏ qua ô mật khẩu.
+    @objc private func pasteboardChanged() { autoSaveClipboard(force: true) }
+
+    private func autoSaveClipboard(force: Bool = false) {
+        guard hasFullAccess, Store.shared.flag("autoClip") else { return }
+        let now = Date()
+        if !force, now.timeIntervalSince(lastClipCheck) < 0.5 { return }
+        lastClipCheck = now
+        let pb = UIPasteboard.general
+        let count = pb.changeCount
+        guard count != Store.shared.lastPasteboardCount else { return }
+        Store.shared.lastPasteboardCount = count
+        guard textDocumentProxy.isSecureTextEntry != true, pb.hasStrings, let s = pb.string else { return }
+        guard !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, s.count <= 5000 else { return }
+        Store.shared.addClip(s)
+        if panelCreated, panelVisible { panel.clipsChanged() }
+    }
+
+    /// Bấm nút clipboard / ngôi sao: mở khung; bấm lại để đóng.
+    private func togglePanel(_ mode: PickerPanel.Mode) {
+        if panelVisible, panel.mode == mode { hidePanel() } else { showPanel(mode) }
+    }
+
+    private func starTapped() {
+        let selected = (textDocumentProxy.selectedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if selected.isEmpty { togglePanel(.words) } else { saveSelection() }
     }
 
     private func saveSelection() {
@@ -386,6 +404,7 @@ final class KeyboardViewController: UIInputViewController {
         w[key] = text
         Store.shared.words = w
         notify("Đã lưu: \(key)", .checkCircle)
+        if panelCreated, panelVisible, panel.mode == .words { panel.refresh() }
     }
 
     // MARK: - Phím
@@ -866,6 +885,11 @@ final class KeyboardViewController: UIInputViewController {
     private func stopDeleting() {
         deleteTimer?.invalidate()
         deleteTimer = nil
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        autoSaveClipboard(force: true)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
