@@ -33,6 +33,12 @@ final class Store {
     }
     func setFlag(_ key: String, _ value: Bool) { d.set(value, forKey: "flag." + key) }
 
+    /// Ngôn ngữ đích của bảng dịch ("auto" = vi ↔ en tự động)
+    var translateTarget: String {
+        get { d.string(forKey: "translateTarget") ?? "auto" }
+        set { d.set(newValue, forKey: "translateTarget") }
+    }
+
     // MARK: Emoji dùng gần đây
     var recentEmoji: [String] {
         get { d.stringArray(forKey: "recentEmoji") ?? [] }

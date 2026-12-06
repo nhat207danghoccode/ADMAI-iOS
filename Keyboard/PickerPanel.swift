@@ -3,7 +3,7 @@ import UIKit
 /// Bảng chọn thay cho phần phím chữ: Emoji · Ký tự đặc biệt · Kaomoji · Sticker · Phông · Cài đặt.
 final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
 
-    enum Mode: Int, CaseIterable { case emoji, symbols, kaomoji, sticker, font, settings }
+    enum Mode: Int, CaseIterable { case emoji, symbols, kaomoji, sticker, font, translate, theme, settings }
 
     // Callback cho bàn phím chính
     var onInsert: ((String) -> Void)?
@@ -31,6 +31,12 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     private let modeStack = UIStackView()
     private var modeButtons: [UIButton] = []
     private var lastWidth: CGFloat = 0
+    private var backButton: UIButton?
+    private var deleteButton: UIButton?
+
+    /// Màn dịch và bảng chỉnh giao diện (bàn phím chính gắn callback)
+    let translateView = TranslateView()
+    let themeView = ThemeEditorView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -84,6 +90,10 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         collection.showsVerticalScrollIndicator = false
         collection.delaysContentTouches = false
         column.addArrangedSubview(collection)
+        translateView.isHidden = true
+        themeView.isHidden = true
+        column.addArrangedSubview(translateView)
+        column.addArrangedSubview(themeView)
 
         // Thanh dưới: ABC | các chế độ | xóa
         let bottom = UIStackView()
@@ -96,14 +106,15 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         back.widthAnchor.constraint(equalToConstant: 50).isActive = true
         back.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .touchUpInside)
         bottom.addArrangedSubview(back)
+        backButton = back
 
         modeStack.axis = .horizontal
         modeStack.distribution = .fillEqually
         modeStack.spacing = 2
-        let titles: [Mode: String] = [.emoji: "😀", .symbols: "Ω", .kaomoji: "ツ", .sticker: "🖼️", .font: "Aa", .settings: "⚙️"]
+        let titles: [Mode: String] = [.emoji: "😀", .symbols: "Ω", .kaomoji: "ツ", .sticker: "🖼️", .font: "Aa", .translate: "🌐", .theme: "🎨", .settings: "⚙️"]
         for m in Mode.allCases {
             let b = barButton(titles[m] ?? "?", bg: .clear)
-            b.titleLabel?.font = .systemFont(ofSize: 19, weight: .semibold)
+            b.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
             b.addAction(UIAction { [weak self] _ in self?.setMode(m) }, for: .touchUpInside)
             modeButtons.append(b)
             modeStack.addArrangedSubview(b)
@@ -117,6 +128,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         del.addAction(UIAction { [weak self] _ in self?.onDeleteUp?() },
                       for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
         bottom.addArrangedSubview(del)
+        deleteButton = del
         column.addArrangedSubview(bottom)
 
         setMode(.emoji)
@@ -125,7 +137,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     private func barButton(_ title: String, bg: UIColor) -> UIButton {
         let b = UIButton(type: .custom)
         b.setTitle(title, for: .normal)
-        b.setTitleColor(.label, for: .normal)
+        b.setTitleColor(Theme.text, for: .normal)
         b.backgroundColor = bg
         b.layer.cornerRadius = 9
         return b
@@ -138,8 +150,27 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         for (i, b) in modeButtons.enumerated() {
             b.backgroundColor = (i == m.rawValue) ? Theme.chip : .clear
         }
+        let custom = (m == .translate || m == .theme)
+        collection.isHidden = custom
+        translateView.isHidden = (m != .translate)
+        themeView.isHidden = (m != .theme)
         reloadCategories()
         reloadGrid()
+        if m == .translate { translateView.activate() }
+    }
+
+    /// Áp lại màu sau khi đổi giao diện.
+    func recolor() {
+        backButton?.backgroundColor = Theme.function
+        backButton?.setTitleColor(Theme.text, for: .normal)
+        deleteButton?.backgroundColor = Theme.function
+        deleteButton?.setTitleColor(Theme.text, for: .normal)
+        for (i, b) in modeButtons.enumerated() {
+            b.backgroundColor = (i == mode.rawValue) ? Theme.chip : .clear
+            b.setTitleColor(Theme.text, for: .normal)
+        }
+        translateView.recolor()
+        refresh()
     }
 
     /// Gọi mỗi khi bảng được mở lại (emoji gần đây có thể đã thay đổi).
@@ -169,7 +200,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         for (i, c) in cats.enumerated() {
             let b = UIButton(type: .custom)
             b.setTitle(c.icon, for: .normal)
-            b.setTitleColor(.label, for: .normal)
+            b.setTitleColor(Theme.text, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 20)
             b.backgroundColor = (i == category) ? Theme.chip : .clear
             b.layer.cornerRadius = 8
@@ -201,6 +232,8 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
                 if case .reset = st.mode { return (text: "Aa → aa", caption: st.name) }
                 return (text: FancyText.apply(st, to: "Hello Việt Nam"), caption: st.name)
             }
+        case .translate, .theme:
+            items = []
         case .settings:
             items = settingsList.map { s in
                 (text: (Store.shared.flag(s.key) ? "✅  " : "⬜️  ") + s.title, caption: nil)
@@ -217,7 +250,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return 2
         case .sticker: return 4
         case .font: return 2
-        case .settings: return 1
+        case .settings, .translate, .theme: return 1
         }
     }
 
@@ -228,7 +261,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return 40
         case .sticker: return 66
         case .font: return 52
-        case .settings: return 46
+        case .settings, .translate, .theme: return 46
         }
     }
 
@@ -239,7 +272,7 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         case .kaomoji: return .systemFont(ofSize: 15)
         case .sticker: return .systemFont(ofSize: 30)
         case .font: return .systemFont(ofSize: 15)
-        case .settings: return .systemFont(ofSize: 16)
+        case .settings, .translate, .theme: return .systemFont(ofSize: 16)
         }
     }
 
@@ -282,6 +315,8 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
             if i < Library.stickers.count { onSticker?(Library.stickers[i]) }
         case .font:
             if i < FancyText.styles.count { onFont?(FancyText.styles[i]) }
+        case .translate, .theme:
+            break
         case .settings:
             let key = settingsList[i].key
             Store.shared.setFlag(key, !Store.shared.flag(key))
@@ -323,18 +358,18 @@ private final class GridCell: UICollectionViewCell {
         label.textAlignment = leftAligned ? .left : .center
         if let cap = caption {
             let s = NSMutableAttributedString(string: text, attributes: [
-                .font: font, .foregroundColor: UIColor.label
+                .font: font, .foregroundColor: Theme.text
             ])
             s.append(NSAttributedString(string: "\n" + cap, attributes: [
                 .font: UIFont.systemFont(ofSize: 10, weight: .medium),
-                .foregroundColor: UIColor.secondaryLabel
+                .foregroundColor: Theme.secondaryText
             ]))
             label.attributedText = s
         } else {
             label.attributedText = nil
             label.text = text
             label.font = font
-            label.textColor = .label
+            label.textColor = Theme.text
         }
     }
 }

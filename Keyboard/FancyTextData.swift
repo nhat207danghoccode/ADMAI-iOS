@@ -28,6 +28,10 @@ extension FancyText {
         Style(name: "Gạch ngang", target: "", mode: .combining(0x0336)),
         Style(name: "Gạch chân", target: "", mode: .combining(0x0332)),
         Style(name: "Gạch chân kép", target: "", mode: .combining(0x0333)),
-        Style(name: "Về chữ thường", target: "", mode: .reset)
+        Style(name: "IN HOA", target: "", mode: .upper),
+        Style(name: "in thường", target: "", mode: .lower),
+        Style(name: "Viết Hoa Chữ Đầu", target: "", mode: .title),
+        Style(name: "Bỏ dấu tiếng Việt", target: "", mode: .noAccent),
+        Style(name: "Về chữ gốc", target: "", mode: .reset)
     ]
 }

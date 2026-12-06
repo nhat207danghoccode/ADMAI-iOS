@@ -8,6 +8,8 @@ enum FancyText {
         case flip                // lật ngược chữ
         case combining(UInt32)   // gắn dấu kết hợp sau mỗi ký tự (gạch ngang, gạch chân...)
         case reset               // đưa về chữ thường
+        case upper, lower, title // IN HOA, in thường, Viết Hoa Chữ Đầu
+        case noAccent            // bỏ dấu tiếng Việt
     }
 
     struct Style {
@@ -35,6 +37,16 @@ enum FancyText {
             return out
         case .reset:
             return reset(text)
+        case .upper:
+            return text.uppercased()
+        case .lower:
+            return text.lowercased()
+        case .title:
+            return text.lowercased().capitalized
+        case .noAccent:
+            return text.replacingOccurrences(of: "đ", with: "d")
+                .replacingOccurrences(of: "Đ", with: "D")
+                .folding(options: .diacriticInsensitive, locale: nil)
         }
     }
 

@@ -7,19 +7,56 @@ extension UIColor {
     }
 }
 
+/// Màu/kiểu của bàn phím. Mặc định tự đổi sáng/tối; nếu người dùng chỉnh (ThemeStore.current) thì dùng màu tùy chỉnh.
 enum Theme {
-    static let background = UIColor.dyn(UIColor(red: 0.84, green: 0.86, blue: 0.91, alpha: 1),
-                                        UIColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 1))
-    static let key = UIColor.dyn(.white, UIColor(red: 0.29, green: 0.31, blue: 0.37, alpha: 1))
-    static let keyPressed = UIColor.dyn(UIColor(red: 0.80, green: 0.83, blue: 0.90, alpha: 1),
-                                        UIColor(red: 0.42, green: 0.45, blue: 0.53, alpha: 1))
-    static let function = UIColor.dyn(UIColor(red: 0.68, green: 0.72, blue: 0.80, alpha: 1),
-                                      UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1))
-    static let functionPressed = UIColor.dyn(UIColor(red: 0.58, green: 0.62, blue: 0.71, alpha: 1),
-                                             UIColor(red: 0.30, green: 0.33, blue: 0.40, alpha: 1))
-    static let accent = UIColor(red: 0.17, green: 0.48, blue: 0.98, alpha: 1)
-    static let accentPressed = UIColor(red: 0.10, green: 0.36, blue: 0.80, alpha: 1)
-    static let chip = UIColor.dyn(UIColor(white: 1, alpha: 0.85), UIColor(white: 1, alpha: 0.14))
+    private static var c: KBTheme? { ThemeStore.current }
+    private static func rgb(_ a: [Double], _ alpha: CGFloat = 1) -> UIColor { KBTheme.color(a, alpha: alpha) }
+    private static var alpha: CGFloat { CGFloat(c?.keyAlpha ?? 1) }
+
+    static var hasImage: Bool { (c?.hasImage ?? false) && ThemeStore.image != nil }
+    static var dim: CGFloat { CGFloat(c?.dim ?? 0) }
+    static var corner: CGFloat { CGFloat(c?.corner ?? 10) }
+    static var borderWidth: CGFloat { CGFloat(c?.borderWidth ?? 0) }
+    static var border: UIColor { c.map { rgb($0.border) } ?? .clear }
+
+    static var background: UIColor {
+        if let c = c { return rgb(c.bg) }
+        return UIColor.dyn(UIColor(red: 0.84, green: 0.86, blue: 0.91, alpha: 1),
+                           UIColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 1))
+    }
+    static var key: UIColor {
+        if let c = c { return rgb(c.key, alpha) }
+        return UIColor.dyn(.white, UIColor(red: 0.29, green: 0.31, blue: 0.37, alpha: 1))
+    }
+    static var keyPressed: UIColor {
+        if let c = c { return rgb(KBTheme.blend(c.key, c.text, 0.25), max(alpha, 0.85)) }
+        return UIColor.dyn(UIColor(red: 0.80, green: 0.83, blue: 0.90, alpha: 1),
+                           UIColor(red: 0.42, green: 0.45, blue: 0.53, alpha: 1))
+    }
+    static var function: UIColor {
+        if let c = c { return rgb(c.fn, alpha) }
+        return UIColor.dyn(UIColor(red: 0.68, green: 0.72, blue: 0.80, alpha: 1),
+                           UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1))
+    }
+    static var functionPressed: UIColor {
+        if let c = c { return rgb(KBTheme.blend(c.fn, c.text, 0.25), max(alpha, 0.85)) }
+        return UIColor.dyn(UIColor(red: 0.58, green: 0.62, blue: 0.71, alpha: 1),
+                           UIColor(red: 0.30, green: 0.33, blue: 0.40, alpha: 1))
+    }
+    static var accent: UIColor {
+        if let c = c { return rgb(c.accent) }
+        return UIColor(red: 0.17, green: 0.48, blue: 0.98, alpha: 1)
+    }
+    static var accentPressed: UIColor {
+        if let c = c { return rgb(KBTheme.blend(c.accent, [0, 0, 0], 0.25)) }
+        return UIColor(red: 0.10, green: 0.36, blue: 0.80, alpha: 1)
+    }
+    static var chip: UIColor {
+        if let c = c { return rgb(c.key, min(1, alpha + 0.1)) }
+        return UIColor.dyn(UIColor(white: 1, alpha: 0.85), UIColor(white: 1, alpha: 0.14))
+    }
+    static var text: UIColor { c.map { rgb($0.text) } ?? .label }
+    static var secondaryText: UIColor { c.map { rgb($0.text, 0.65) } ?? .secondaryLabel }
     static let gold = UIColor(red: 1.0, green: 0.78, blue: 0.20, alpha: 1)
 }
 
@@ -53,6 +90,10 @@ final class KeyboardViewController: UIInputViewController {
     private let keysStack = UIStackView()
     private let panel = PickerPanel()
     private var langChip: UIButton?
+    private var barView: UIView?
+    private let bgImageView = UIImageView()
+    private let dimView = UIView()
+    private var panAccum: CGFloat = 0
 
     private let letterRows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
     private let numberRows = ["1234567890", "-/:;()₫&@\"", ".,?!'%+"]
@@ -61,6 +102,21 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Theme.background
+
+        // Ảnh nền + lớp làm tối nằm dưới cùng
+        for v in [dimView, bgImageView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.isUserInteractionEnabled = false
+            view.insertSubview(v, at: 0)
+            NSLayoutConstraint.activate([
+                v.topAnchor.constraint(equalTo: view.topAnchor),
+                v.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                v.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                v.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        }
+        bgImageView.contentMode = .scaleAspectFill
+        bgImageView.clipsToBounds = true
 
         root.axis = .vertical
         root.spacing = 7
@@ -91,11 +147,24 @@ final class KeyboardViewController: UIInputViewController {
         panel.onBack = { [weak self] in self?.hidePanel() }
         panel.onDeleteDown = { [weak self] in self?.deleteDown() }
         panel.onDeleteUp = { [weak self] in self?.deleteUp() }
+
+        // Dịch
+        panel.translateView.provideSource = { [weak self] in self?.translateSource() }
+        panel.translateView.onReplace = { [weak self] src, result in self?.translateReplace(src, result) }
+        panel.translateView.onAppend = { [weak self] src, result in self?.translateAppend(src, result) }
+        panel.translateView.onCopy = { [weak self] result in self?.copyText(result) }
+
+        // Chỉnh giao diện
+        panel.themeView.onChange = { [weak self] t in
+            ThemeStore.save(t)
+            self?.applyTheme()
+        }
+        panel.themeView.onPasteImage = { [weak self] in self?.pasteBackgroundImage() }
+        panel.themeView.onRemoveImage = { ThemeStore.removeImage() }
         root.addArrangedSubview(panel)
 
         haptic.prepare()
-        rebuildKeys()
-        updateSuggestions()
+        applyTheme()
         updateAutoShift()
     }
 
@@ -112,6 +181,8 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: Suggestion bar
     private func buildSuggestionBar() {
+        barView?.removeFromSuperview()
+        suggestionStack.removeFromSuperview()
         let bar = UIStackView()
         bar.axis = .horizontal
         bar.spacing = 6
@@ -146,7 +217,8 @@ final class KeyboardViewController: UIInputViewController {
             suggestionStack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
         ])
         bar.addArrangedSubview(scroll)
-        root.addArrangedSubview(bar)
+        root.insertArrangedSubview(bar, at: 0)
+        barView = bar
     }
 
     private func updateSuggestions() {
@@ -300,6 +372,8 @@ final class KeyboardViewController: UIInputViewController {
         let spaceTitle = Store.shared.flag("telex") ? "Tiếng Việt" : "English"
         let space = key(spaceTitle, style: .normal, fontSize: 15) { [weak self] in self?.spaceTapped() }
         let ret = key(symbol: "return", style: .accent) { [weak self] in self?.typeOther("\n") }
+        // Vuốt ngang trên phím cách để dời con trỏ
+        space.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(spacePan(_:))))
 
         let comma = key(",", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(",") }
         let dot = key(".", style: .normal, fontSize: 24) { [weak self] in self?.typeOther(".") }
@@ -427,6 +501,105 @@ final class KeyboardViewController: UIInputViewController {
         updateSuggestions()
     }
 
+    // MARK: Giao diện tùy chỉnh
+    private func applyTheme() {
+        view.backgroundColor = Theme.background
+        if Theme.hasImage {
+            bgImageView.image = ThemeStore.image
+            bgImageView.isHidden = false
+            dimView.isHidden = false
+            dimView.backgroundColor = UIColor.black.withAlphaComponent(Theme.dim)
+        } else {
+            bgImageView.isHidden = true
+            dimView.isHidden = true
+        }
+        buildSuggestionBar()
+        rebuildKeys()
+        updateSuggestions()
+        panel.recolor()
+    }
+
+    private func pasteBackgroundImage() {
+        guard hasFullAccess else {
+            toast = ("Cần bật Allow Full Access để dán ảnh", "exclamationmark.circle")
+            updateSuggestions(); return
+        }
+        guard let img = UIPasteboard.general.image else {
+            toast = ("Chưa có ảnh trong clipboard: hãy copy ảnh trước", "exclamationmark.circle")
+            updateSuggestions(); return
+        }
+        if ThemeStore.setImage(img) {
+            panel.themeView.imageDidChange(hasImage: true)
+            toast = ("Đã đặt ảnh nền", "checkmark.circle.fill")
+        } else {
+            toast = ("Không lưu được ảnh", "exclamationmark.circle")
+        }
+        updateSuggestions()
+    }
+
+    // MARK: Vuốt phím cách để dời con trỏ
+    @objc private func spacePan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            panAccum = 0
+            commit()
+        case .changed:
+            let step: CGFloat = 9
+            let x = g.translation(in: view).x
+            let n = Int((x - panAccum) / step)
+            if n != 0 {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: n)
+                panAccum += CGFloat(n) * step
+                tick()
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: Dịch
+    private func translateSource() -> TranslateView.Source? {
+        let selected = textDocumentProxy.selectedText ?? ""
+        if !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return TranslateView.Source(text: selected, kind: .selection)
+        }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let line = before.components(separatedBy: "\n").last ?? ""
+        if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            return TranslateView.Source(text: String(line.suffix(500)), kind: .line)
+        }
+        if hasFullAccess, let s = UIPasteboard.general.string,
+           !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return TranslateView.Source(text: s, kind: .clipboard)
+        }
+        return nil
+    }
+
+    private func translateReplace(_ src: TranslateView.Source, _ result: String) {
+        lastEdit = Date()
+        if src.kind == .line {
+            for _ in src.text { textDocumentProxy.deleteBackward() }
+        }
+        textDocumentProxy.insertText(result)       // chữ bôi đen sẽ bị thay bằng bản dịch
+    }
+
+    private func translateAppend(_ src: TranslateView.Source, _ result: String) {
+        lastEdit = Date()
+        if src.kind == .selection { textDocumentProxy.insertText(src.text) }   // giữ nguyên bản gốc rồi chèn tiếp
+        if src.kind != .clipboard { textDocumentProxy.insertText("\n") }
+        textDocumentProxy.insertText(result)
+    }
+
+    private func copyText(_ text: String) {
+        guard hasFullAccess else {
+            toast = ("Cần bật Allow Full Access để copy", "exclamationmark.circle")
+            updateSuggestions(); return
+        }
+        UIPasteboard.general.string = text
+        toast = ("Đã copy bản dịch", "checkmark.circle.fill")
+        updateSuggestions()
+    }
+
     private func tick() {
         if hasFullAccess, Store.shared.flag("haptic") { haptic.impactOccurred() }
     }
@@ -529,8 +702,8 @@ final class KeyboardViewController: UIInputViewController {
                      fontSize: CGFloat = 22, action: @escaping () -> Void) -> UIButton {
         let bg: UIColor, pressed: UIColor, fg: UIColor
         switch style {
-        case .normal:   bg = Theme.key;      pressed = Theme.keyPressed;      fg = .label
-        case .function: bg = Theme.function; pressed = Theme.functionPressed; fg = .label
+        case .normal:   bg = Theme.key;      pressed = Theme.keyPressed;      fg = Theme.text
+        case .function: bg = Theme.function; pressed = Theme.functionPressed; fg = Theme.text
         case .accent:   bg = Theme.accent;   pressed = Theme.accentPressed;   fg = .white
         }
 
@@ -543,7 +716,9 @@ final class KeyboardViewController: UIInputViewController {
         c.baseBackgroundColor = bg
         c.baseForegroundColor = fg
         c.cornerStyle = .fixed
-        c.background.cornerRadius = 10
+        c.background.cornerRadius = Theme.corner
+        c.background.strokeColor = Theme.border
+        c.background.strokeWidth = Theme.borderWidth
         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
             var a = attrs
@@ -577,7 +752,7 @@ final class KeyboardViewController: UIInputViewController {
             c.imagePadding = 6
         }
         c.baseBackgroundColor = Theme.chip
-        c.baseForegroundColor = .label
+        c.baseForegroundColor = Theme.text
         c.cornerStyle = .capsule
         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
