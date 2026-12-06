@@ -17,8 +17,8 @@ struct ContentView: View {
                     Label("Khi đang gõ, giữ nút quả địa cầu để chuyển bàn phím", systemImage: "globe")
                 }
                 Section(header: Text("Cách dùng")) {
-                    Label("aa â · aw ă · ee ê · oo ô · ow ơ · w ư · uw ư · dd đ", systemImage: "character.cursor.ibeam")
-                    Label("Dấu: s sắc · f huyền · r hỏi · x ngã · j nặng · z xóa dấu", systemImage: "textformat")
+                    Label("aa â · aw ă · ee ê · oo ô · ow ơ · w ư · dd đ", systemImage: "keyboard")
+                    Label("Dấu: s sắc · f huyền · r hỏi · x ngã · j nặng · z xóa dấu (gõ dấu lúc nào cũng được, tự đặt đúng chữ)", systemImage: "textformat")
                     Label("Bấm biểu tượng clipboard để lưu nội dung vừa copy", systemImage: "doc.on.clipboard")
                     Label("Bôi đen chữ rồi bấm ngôi sao để lưu từ khóa (gõ tắt = chữ cái đầu mỗi từ)", systemImage: "star.fill")
                     Label("Giữ một gợi ý để xóa", systemImage: "trash")
