@@ -242,7 +242,7 @@ final class KeyboardViewController: UIInputViewController {
                                         onDelete: { store.removeWord(k) }))
             }
             if items.isEmpty {
-                let msg = hasFullAccess ? "VN Keyboard · Nhaatj2007" : "Bật Allow Full Access để lưu copy"
+                let msg = hasFullAccess ? "VN Keyboard · Nhat2007" : "Bật Allow Full Access để lưu copy"
                 items.append(Suggestion(label: msg, text: "", addSpace: false, symbol: "keyboard", onDelete: nil))
             }
         } else {
