@@ -25,6 +25,19 @@ Workflow dùng XcodeGen đọc `project.yml` để tạo project Xcode (app + ke
 - Nút ngôi sao: bôi đen chữ rồi bấm để lưu thành từ khóa. Gõ tắt là chữ cái đầu mỗi từ (số điện thoại → `sdt`) sẽ hiện gợi ý.
 - Giữ một gợi ý để xóa.
 
+### Tính năng mới
+- **Sửa lỗi Telex**: `muaw` / `cuaw` / `chuaw` giờ ra `mưa` / `cưa` / `chưa` (trước đây ra `muă`). `quaw` vẫn ra `quă`.
+- **Bảng 😀** (nút cạnh quả địa cầu), thanh dưới có 6 mục:
+  - 😀 Emoji, 10 nhóm + mục "Gần đây" (tự lưu).
+  - Ω Ký tự đặc biệt: sao/hoa, mũi tên, toán & số mũ, tiền tệ, số khoanh, ngoặc/dấu câu, khung/hình...
+  - ツ Kaomoji (mặt cười chữ).
+  - 🖼️ Sticker: chạm để copy ảnh PNG nền trong suốt, rồi giữ ô chat → Dán. Cần Full Access.
+  - Aa Phông chữ: 𝐃ậ𝐦, 𝑁𝑔ℎ𝑖ê𝑛𝑔, viết tay, gothic, tròn, vuông, toàn chiều rộng, chữ hoa nhỏ, lật ngược, gạch ngang/gạch chân... Bôi đen chữ rồi chọn; nếu không bôi đen thì đổi dòng đang gõ. "Về chữ thường" để hoàn tác.
+  - ⚙️ Cài đặt: rung phím, tự viết hoa, bấm cách 2 lần = dấu chấm, bật/tắt Telex.
+- Nút **VI/EN** trên thanh gợi ý: tắt Telex để gõ tiếng Anh.
+- Shift bấm 2 lần = Caps Lock; tự viết hoa đầu câu; trang ký hiệu thứ 2 (`#+=`).
+- Cấu trúc thêm: `Library.swift` (dữ liệu emoji/ký tự/sticker), `PickerPanel.swift` (bảng chọn), `FancyText.swift` + `FancyTextData.swift` (đổi phông).
+
 ## Cấu trúc
 - `project.yml` — định nghĩa 2 target (app + keyboard extension)
 - `App/` — app chứa (hướng dẫn cài, ô thử gõ, icon)
