@@ -50,3 +50,14 @@ Workflow dùng XcodeGen đọc `project.yml` để tạo project Xcode (app + ke
 - `.github/workflows/build-ios.yml` — workflow build IPA
 
 Đổi bundle ID trong `project.yml` nếu `com.nhat207danghoccode.*` bị trùng khi ký.
+
+
+### Cập nhật: sticker GIF
+- Khung sticker (vuốt thanh trên cùng sang trái, chạm chỗ nào trong thanh cũng vuốt được) giờ gồm 4 tab, icon SVG:
+  - **Tạo**: chữ + emoji dễ thương + kiểu khung + chuyển động (Nảy, Lắc, Đập, Đưa, Lượn, Bung) → **GIF động**. Chọn "Tĩnh" nếu muốn PNG.
+  - **GIF**: sticker GIF động từ GIPHY (Hot, Dễ thương, Mèo, Yêu...; "Chữ gõ" tìm theo chữ đang gõ). Chạm là copy sẵn.
+  - **Ảnh**: chọn ảnh từ thư viện (hoặc dán ảnh đã copy) → sticker GIF. Cấp quyền Ảnh một lần trong app VN Keyboard.
+  - **Vẽ**: vẽ tay rồi gửi thành GIF.
+- Bấm **Gửi** là GIF đã nằm sẵn trong clipboard dưới dạng GIF thật (không phải ảnh). iOS không cho bàn phím tự gửi vào app khác, nên chỉ còn một thao tác: chạm giữ ô chat → Dán.
+- Nếu GIPHY báo giới hạn: lấy khóa miễn phí ở developers.giphy.com rồi thay `GifNet.apiKey` trong `Keyboard/StickerStudio.swift`.
+- Telex: gõ `deepseek`, `deep`, `keep`... ra đúng chữ, không còn nháy qua `dêp`.

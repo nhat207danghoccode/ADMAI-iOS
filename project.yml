@@ -22,6 +22,7 @@ targets:
       properties:
         CFBundleDisplayName: VN Keyboard
         NSHumanReadableCopyright: Nhaatj2007
+        NSPhotoLibraryUsageDescription: VN Keyboard cần đọc ảnh trong thư viện để bạn chọn ảnh làm sticker GIF.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -42,6 +43,7 @@ targets:
       path: Config/Keyboard-Info.plist
       properties:
         CFBundleDisplayName: VN Keyboard
+        NSPhotoLibraryUsageDescription: VN Keyboard cần đọc ảnh trong thư viện để bạn chọn ảnh làm sticker GIF.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
