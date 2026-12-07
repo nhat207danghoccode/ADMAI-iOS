@@ -132,7 +132,7 @@ enum GifKit {
     static func encode(_ frames: [UIImage], delay: Double) -> Data? {
         guard !frames.isEmpty else { return nil }
         let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data as CFData, "com.compuserve.gif" as CFString,
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, "com.compuserve.gif" as CFString,
                                                           frames.count, nil) else { return nil }
         let fileProps: [String: Any] = [
             kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]
