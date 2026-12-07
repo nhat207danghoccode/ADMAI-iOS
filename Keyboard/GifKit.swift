@@ -61,7 +61,7 @@ enum StickerOptions {
         UIColor(red: 0.74, green: 0.94, blue: 0.82, alpha: 1),    // bạc hà
         UIColor(red: 0.74, green: 0.88, blue: 1.00, alpha: 1),    // xanh trời
         UIColor(red: 0.85, green: 0.80, blue: 1.00, alpha: 1),    // tím nhạt
-        .white,
+        UIColor.white,
         UIColor(red: 0.12, green: 0.14, blue: 0.20, alpha: 1)     // đen
     ]
 
@@ -75,7 +75,7 @@ enum StickerOptions {
             let frames = GifKit.frames(base: base, anim: .still, bg: background, side: 300, count: 1)
             return frames.first
         }
-        let frames = GifKit.frames(base: base, anim: anim, bg: background ?? .white, side: 150, count: 12)
+        let frames = GifKit.frames(base: base, anim: anim, bg: background ?? UIColor.white, side: 150, count: 12)
         return UIImage.animatedImage(with: frames, duration: Double(frames.count) * GifKit.delay)
     }
 
@@ -86,7 +86,7 @@ enum StickerOptions {
             guard let img = frames.first else { return nil }
             return .png(img)
         }
-        let frames = GifKit.frames(base: base, anim: anim, bg: background ?? .white, side: 320, count: 16)
+        let frames = GifKit.frames(base: base, anim: anim, bg: background ?? UIColor.white, side: 320, count: 16)
         guard let data = GifKit.encode(frames, delay: GifKit.delay) else { return nil }
         return .gif(data)
     }

@@ -856,7 +856,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         }
         let image = Library.renderSticker(sticker)
         let frames = GifKit.frames(base: image, anim: StickerOptions.anim == .still ? .bounce : StickerOptions.anim,
-                                   bg: StickerOptions.background ?? .white, side: 320, count: 16)
+                                   bg: StickerOptions.background ?? UIColor.white, side: 320, count: 16)
         if let data = GifKit.encode(frames, delay: GifKit.delay) {
             notify(copyStickerMedia(.gif(data)), .checkCircle)
         } else {

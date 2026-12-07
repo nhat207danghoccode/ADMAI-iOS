@@ -1199,7 +1199,10 @@ fileprivate final class PhotoStickerView: UIView {
             grid.onFlash = onFlash
         }
     }
-    var hasAccess: () -> Bool = { true } { didSet { grid.hasAccess = hasAccess } }
+    var hasAccess: () -> Bool {
+        get { grid.hasAccess }
+        set { grid.hasAccess = newValue }
+    }
 
     private let grid = PhotoGridView()
     private let editor = PhotoEditor()
