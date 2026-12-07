@@ -18,7 +18,8 @@ enum Telex {
     private struct Letter { var base: String; var upper: Bool; var tag: Tag = .none }
     private static func isVowel(_ s: String) -> Bool { rows[s] != nil }
 
-    static func convert(_ raw: String) -> String {
+    /// Chuyển Telex thô, chưa kiểm tra có phải tiếng Việt hay không.
+    private static func transform(_ raw: String) -> String {
         var L: [Letter] = []
         var tone = 0
 
@@ -107,6 +108,79 @@ enum Telex {
             .joined().precomposedStringWithCanonicalMapping
     }
 
+
+    // MARK: - Nhận diện chữ không phải tiếng Việt (deepseek, keep, text, ...)
+
+    /// Hiển thị khi đang gõ: nếu chuỗi phím không thể là một âm tiết tiếng Việt thì giữ nguyên chữ thô.
+    /// Ví dụ "deepseek" -> "deepseek" (không còn ra "dêpsêk").
+    static func convert(_ raw: String) -> String { resolve(raw, strict: false) }
+
+    /// Khi chốt từ (bấm cách, dấu câu, xuống dòng): kiểm tra chặt hơn.
+    /// Âm tiết kết thúc bằng c, ch, p, t bắt buộc phải có dấu sắc hoặc nặng,
+    /// nên "deep" -> "deep", "text" -> "text", còn "tiết", "học" vẫn giữ.
+    static func finalize(_ raw: String) -> String { resolve(raw, strict: true) }
+
+    private static func resolve(_ raw: String, strict: Bool) -> String {
+        let out = transform(raw)
+        if out == raw { return out }
+        if englishWords.contains(raw.lowercased()) { return raw }
+        return looksVietnamese(out, strict: strict) ? out : raw
+    }
+
+    /// Từ tiếng Anh ngắn mà vẫn trông giống âm tiết tiếng Việt sau khi chuyển Telex.
+    private static let englishWords: Set<String> = [
+        "does", "see", "seen", "seem", "teen", "been", "moon", "soon", "noon", "room",
+        "boom", "doom", "loom", "too", "tree", "bee", "deepseek"
+    ]
+
+    private static let initials: [String] = [
+        "ngh", "ng", "nh", "ch", "gh", "gi", "kh", "ph", "th", "tr", "qu",
+        "b", "c", "d", "đ", "g", "h", "k", "l", "m", "n", "p", "q", "r", "s", "t", "v", "x"
+    ]
+    private static let finals: Set<String> = ["", "c", "ch", "m", "n", "ng", "nh", "p", "t"]
+    private static let stopFinals: Set<String> = ["c", "ch", "p", "t"]
+
+    /// nguyên âm (có hoặc không dấu) -> chỉ số dấu thanh (0 = không dấu)
+    private static let toneOf: [Character: Int] = {
+        var m: [Character: Int] = [:]
+        for (_, row) in rows {
+            for (t, s) in row.enumerated() {
+                if let ch = s.first { m[ch] = t }
+            }
+        }
+        return m
+    }()
+
+    /// Có phải một âm tiết tiếng Việt: [phụ âm đầu][nguyên âm 1-3 chữ][phụ âm cuối].
+    /// Chỉ có phụ âm đầu (đang gõ dở, ví dụ "đ") vẫn tính là hợp lệ.
+    private static func looksVietnamese(_ word: String, strict: Bool) -> Bool {
+        let low = word.lowercased()
+        let chars = Array(low)
+        guard !chars.isEmpty else { return true }
+
+        func restOK(_ start: Int) -> Bool {
+            var i = start
+            var tone = 0
+            var nucleus = 0
+            while i < chars.count, let t = toneOf[chars[i]] {
+                if t != 0 { tone = t }
+                nucleus += 1
+                i += 1
+            }
+            let fin = String(chars[i...])
+            if nucleus == 0 { return fin.isEmpty && start > 0 }
+            if nucleus > 3 { return false }
+            guard finals.contains(fin) else { return false }
+            if strict, stopFinals.contains(fin), tone != 1, tone != 5 { return false }
+            return true
+        }
+
+        if restOK(0) { return true }
+        for ini in initials where low.hasPrefix(ini) {
+            if restOK(ini.count) { return true }
+        }
+        return false
+    }
 
     private static func afterQ(_ L: [Letter], _ i: Int) -> Bool { i > 0 && L[i - 1].base == "q" }
 

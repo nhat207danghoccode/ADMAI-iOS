@@ -117,13 +117,11 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
         collection.showsVerticalScrollIndicator = false
         collection.delaysContentTouches = false
         collection.isPrefetchingEnabled = false
-        // Vuốt ngang để chuyển nhóm emoji / chuyển mục
-        for dir in [UISwipeGestureRecognizer.Direction.left, .right] {
-            let g = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
-            g.direction = dir
-            g.delegate = self
-            collection.addGestureRecognizer(g)
-        }
+        // Vuốt ngang để chuyển nhóm emoji / chuyển mục (dùng pan nên chỉ cần kéo nhẹ là đổi, không cần vuốt mạnh)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        collection.addGestureRecognizer(pan)
         column.addArrangedSubview(collection)
         themeView.isHidden = true
         column.addArrangedSubview(themeView)
@@ -222,8 +220,30 @@ final class PickerPanel: UIView, UICollectionViewDataSource, UICollectionViewDel
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
-    @objc private func swiped(_ g: UISwipeGestureRecognizer) {
-        step(g.direction == .left ? 1 : -1)
+    private var swipeDone = false
+
+    /// Kéo ngang quá ~24pt (hoặc vuốt nhanh) là chuyển ngay, không đợi nhấc tay.
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            swipeDone = false
+        case .changed:
+            guard !swipeDone else { return }
+            let t = g.translation(in: self)
+            if abs(t.x) > 24, abs(t.x) > abs(t.y) * 1.2 {
+                swipeDone = true
+                step(t.x < 0 ? 1 : -1)
+            }
+        case .ended:
+            guard !swipeDone else { return }
+            let v = g.velocity(in: self)
+            if abs(v.x) > 280, abs(v.x) > abs(v.y) * 1.2 {
+                swipeDone = true
+                step(v.x < 0 ? 1 : -1)
+            }
+        default:
+            break
+        }
     }
 
     /// d = +1: sang phải (nhóm/mục kế tiếp), -1: về trước.

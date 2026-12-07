@@ -60,7 +60,7 @@ enum Theme {
     static let gold = UIColor(red: 1.0, green: 0.78, blue: 0.20, alpha: 1)
 }
 
-final class KeyboardViewController: UIInputViewController {
+final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDelegate {
 
     private struct Suggestion {
         var label: String
@@ -68,10 +68,12 @@ final class KeyboardViewController: UIInputViewController {
         var addSpace: Bool
         var icon: IconName?
         var onDelete: (() -> Void)?
+        var action: (() -> Void)? = nil      // nếu có: chạm là chạy hành động này thay vì chèn chữ
     }
 
     private let normalHeight: CGFloat = 276
     private let translateHeight: CGFloat = 352     // ô dịch thay thanh gợi ý nên cao hơn
+    private let studioHeight: CGFloat = 330        // khung tạo sticker / sticker mạng / vẽ cần chỗ rộng hơn
 
     // MARK: State
     private var raw = ""          // phím thô đang gõ (Telex)
@@ -95,11 +97,17 @@ final class KeyboardViewController: UIInputViewController {
     private let root = UIStackView()
     private let keysContainer = UIView()
     private let strip = SuggestionStrip()
-    private var barView: UIStackView?
+    private var barView: UIView?                 // khung cắt của thanh trên cùng (2 trang, vuốt ngang để đổi)
+    private let barTrack = UIView()              // dải 2 trang trượt bên trong barView
+    private let strip2 = SuggestionStrip()       // trang 2: tính năng sticker / vẽ
+    private var barPage = 0
+    private var barDragging = false
+    private var barPan: UIPanGestureRecognizer?
     private var langChip: ChipButton?
     private var clipChip: ChipButton?
     private var starChip: ChipButton?
     private var translateChip: ChipButton?
+    private var toolsBackChip: ChipButton?
     private let bgImageView = UIImageView()
     private let dimView = UIView()
     private var heightConstraint: NSLayoutConstraint!
@@ -178,6 +186,21 @@ final class KeyboardViewController: UIInputViewController {
         }
         root.insertArrangedSubview(t, at: 1)      // ngay dưới vị trí thanh gợi ý
         return t
+    }()
+
+    // Khung tạo sticker / sticker mạng / vẽ: chỉ tạo lần đầu mở
+    private var studioCreated = false
+    private var studioVisible = false
+    private lazy var studio: StickerStudio = {
+        studioCreated = true
+        let s = StickerStudio()
+        s.isHidden = true
+        s.onBack = { [weak self] in self?.hideStudio() }
+        s.onSend = { [weak self] image in self?.copyStickerImage(image) ?? "" }
+        s.onNeedText = { [weak self] in self?.studioText() ?? "" }
+        s.hasAccess = { [weak self] in self?.hasFullAccess ?? false }
+        root.addArrangedSubview(s)
+        return s
     }()
 
     private let letterRows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
@@ -267,10 +290,10 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Thanh gợi ý
     private func buildSuggestionBar() {
+        // Trang 1: 4 nút cố định + thanh gợi ý
         let bar = UIStackView()
         bar.axis = .horizontal
         bar.spacing = 6
-        bar.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
         let lang = ChipButton()
         lang.onTap = { [weak self] in self?.toggleTelex() }
@@ -287,10 +310,127 @@ final class KeyboardViewController: UIInputViewController {
         }
         configureFixedChips()
 
+        strip.alwaysBounceHorizontal = false      // gợi ý ngắn thì không chiếm cú vuốt, để vuốt đổi trang
         strip.onDeleted = { [weak self] in self?.updateSuggestions() }
         bar.addArrangedSubview(strip)
-        root.insertArrangedSubview(bar, at: 0)
-        barView = bar
+
+        // Trang 2: tạo sticker / sticker mạng / vẽ
+        let tools = UIStackView()
+        tools.axis = .horizontal
+        tools.spacing = 6
+        let back = ChipButton()
+        toolsBackChip = back
+        back.onTap = { [weak self] in self?.setBarPage(0, animated: true) }
+        back.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        tools.addArrangedSubview(back)
+        strip2.alwaysBounceHorizontal = false
+        tools.addArrangedSubview(strip2)
+        configureToolsStrip()
+
+        // Khung cắt + dải 2 trang
+        let clipView = UIView()
+        clipView.clipsToBounds = true
+        clipView.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        barTrack.translatesAutoresizingMaskIntoConstraints = false
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        tools.translatesAutoresizingMaskIntoConstraints = false
+        clipView.addSubview(barTrack)
+        barTrack.addSubview(bar)
+        barTrack.addSubview(tools)
+        NSLayoutConstraint.activate([
+            barTrack.topAnchor.constraint(equalTo: clipView.topAnchor),
+            barTrack.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+            barTrack.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            barTrack.widthAnchor.constraint(equalTo: clipView.widthAnchor, multiplier: 2),
+            bar.topAnchor.constraint(equalTo: barTrack.topAnchor),
+            bar.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
+            bar.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
+            bar.widthAnchor.constraint(equalTo: clipView.widthAnchor),
+            tools.topAnchor.constraint(equalTo: barTrack.topAnchor),
+            tools.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
+            tools.leadingAnchor.constraint(equalTo: bar.trailingAnchor),
+            tools.widthAnchor.constraint(equalTo: clipView.widthAnchor)
+        ])
+
+        // Vuốt ngang trên thanh để đổi trang (kéo nhẹ ~22pt hoặc vuốt nhanh là đổi)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(barPanned(_:)))
+        pan.delegate = self
+        clipView.addGestureRecognizer(pan)
+        barPan = pan
+
+        root.insertArrangedSubview(clipView, at: 0)
+        barView = clipView
+    }
+
+    private func configureToolsStrip() {
+        let items: [(String, StickerStudio.Mode)] = [
+            ("✨ Tạo sticker", .make), ("🌐 Sticker mạng", .net), ("✏️ Vẽ", .draw)
+        ]
+        let entries = items.map { item in
+            SuggestionStrip.Entry(title: item.0, icon: nil, tint: Theme.accent,
+                                  onTap: { [weak self] in self?.showStudio(item.1) },
+                                  onDelete: nil)
+        }
+        strip2.setEntries(entries, resetScroll: false)
+    }
+
+    // MARK: Đổi trang thanh trên cùng
+    private func setBarPage(_ page: Int, animated: Bool) {
+        barPage = page
+        let w = barView?.bounds.width ?? 0
+        let t = CGAffineTransform(translationX: page == 0 ? 0 : -w, y: 0)
+        if animated {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                self.barTrack.transform = t
+            }
+        } else {
+            barTrack.transform = t
+        }
+    }
+
+    @objc private func barPanned(_ g: UIPanGestureRecognizer) {
+        guard let clipView = barView else { return }
+        let w = max(clipView.bounds.width, 1)
+        let base: CGFloat = barPage == 0 ? 0 : -w
+        switch g.state {
+        case .began:
+            barDragging = true
+        case .changed:
+            let x = min(0, max(-w, base + g.translation(in: clipView).x))
+            barTrack.transform = CGAffineTransform(translationX: x, y: 0)
+        case .ended:
+            barDragging = false
+            let dx = g.translation(in: clipView).x
+            let vx = g.velocity(in: clipView).x
+            var target = barPage
+            if dx < -22 || vx < -250 { target = 1 } else if dx > 22 || vx > 250 { target = 0 }
+            if target != barPage { tick() }
+            setBarPage(target, animated: true)
+        case .cancelled, .failed:
+            barDragging = false
+            setBarPage(barPage, animated: true)
+        default:
+            break
+        }
+    }
+
+    /// Chỉ nhận cú vuốt ngang. Nếu thanh gợi ý đang dài và cuộn được thì để nó tự cuộn
+    /// (muốn đổi trang thì vuốt từ các nút cố định hoặc bấm ✨ / ‹ Về).
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let p = g as? UIPanGestureRecognizer, p === barPan, let clipView = barView else { return true }
+        let v = p.velocity(in: clipView)
+        guard abs(v.x) > abs(v.y) * 1.2 else { return false }
+        let active = barPage == 0 ? strip : strip2
+        let pt = active.convert(p.location(in: clipView), from: clipView)
+        if active.bounds.contains(pt), active.contentSize.width > active.bounds.width + 1 { return false }
+        return true
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard !barDragging, let clipView = barView else { return }
+        let tx: CGFloat = barPage == 0 ? 0 : -clipView.bounds.width
+        if barTrack.transform.tx != tx { barTrack.transform = CGAffineTransform(translationX: tx, y: 0) }
     }
 
     private func configureFixedChips() {
@@ -298,6 +438,7 @@ final class KeyboardViewController: UIInputViewController {
         clipChip?.configure(title: "", icon: .clipboard, tint: Theme.accent)
         starChip?.configure(title: "", icon: .star, tint: Theme.gold)
         translateChip?.configure(title: "", icon: .translate, tint: Theme.accent)
+        toolsBackChip?.configure(title: "‹ Về", icon: nil, tint: Theme.accent)
     }
 
     private func updateSuggestions() {
@@ -317,6 +458,8 @@ final class KeyboardViewController: UIInputViewController {
             if items.isEmpty {
                 let msg = hasFullAccess ? "VN Keyboard · Nhat2007" : "Bật Allow Full Access để tự lưu copy"
                 items.append(Suggestion(label: msg, text: "", addSpace: false, icon: .keyboard, onDelete: nil))
+                items.append(Suggestion(label: "✨ Sticker · Vẽ ›", text: "", addSpace: false, icon: nil, onDelete: nil,
+                                        action: { [weak self] in self?.setBarPage(1, animated: true) }))
             }
         } else {
             let key = raw.lowercased(), word = displayed.lowercased()
@@ -336,6 +479,7 @@ final class KeyboardViewController: UIInputViewController {
                 title: it.label, icon: it.icon,
                 tint: it.icon == .star ? Theme.gold : Theme.accent,
                 onTap: { [weak self] in
+                    if let a = it.action { a(); return }
                     guard !it.text.isEmpty else { return }
                     self?.pick(it.text, addSpace: it.addSpace)
                 },
@@ -358,6 +502,7 @@ final class KeyboardViewController: UIInputViewController {
         if translateActive {
             translateView.flash(text)
         } else {
+            if barPage != 0 { setBarPage(0, animated: true) }     // thông báo hiện ở trang 1 của thanh
             toast = (text, icon)
             updateSuggestions()
         }
@@ -648,6 +793,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Bảng emoji / ký tự / sticker / phông
     private func showPanel(_ mode: PickerPanel.Mode) {
         commit()
+        if studioVisible { hideStudio() }
         panelVisible = true
         keysContainer.isHidden = true
         panel.isHidden = false
@@ -672,6 +818,44 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             notify("Không tạo được sticker", .alertCircle)
         }
+    }
+
+    // MARK: - Tạo sticker / sticker mạng / vẽ
+    private func showStudio(_ mode: StickerStudio.Mode) {
+        commit()
+        if panelVisible { hidePanel() }
+        studioVisible = true
+        keysContainer.isHidden = true
+        heightConstraint.constant = studioHeight
+        studio.isHidden = false
+        studio.setMode(mode)
+    }
+
+    private func hideStudio() {
+        guard studioVisible else { return }
+        studioVisible = false
+        if studioCreated { studio.isHidden = true }
+        keysContainer.isHidden = false
+        heightConstraint.constant = normalHeight
+        updateAutoShift()
+    }
+
+    /// Chữ để làm sticker: chữ đang bôi đen, nếu không thì dòng đang gõ.
+    private func studioText() -> String {
+        let selected = (textDocumentProxy.selectedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selected.isEmpty { return String(selected.prefix(80)) }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let line = (before.components(separatedBy: "\n").last ?? "").trimmingCharacters(in: .whitespaces)
+        return String(line.suffix(80))
+    }
+
+    /// iOS không cho bàn phím tự dán ảnh vào ô chat: copy PNG nền trong suốt, người dùng giữ ô chat → Dán.
+    private func copyStickerImage(_ image: UIImage) -> String {
+        guard hasFullAccess else { return "Cần bật Allow Full Access để copy sticker" }
+        guard let data = image.pngData() else { return "Không tạo được sticker" }
+        UIPasteboard.general.setData(data, forPasteboardType: "public.png")
+        tick()
+        return "Đã copy! Giữ ô chat → Dán để gửi"
     }
 
     /// Đổi phông: chữ đang bôi đen, hoặc (nếu không bôi đen) dòng đang gõ trước con trỏ.
@@ -712,6 +896,7 @@ final class KeyboardViewController: UIInputViewController {
     private func openTranslate() {
         commit()
         if panelVisible { hidePanel() }
+        if studioVisible { hideStudio() }
         let prefill = translatePrefill()          // lấy trước khi chuyển sang gõ vào ô dịch
         translateActive = true
         barView?.isHidden = true
@@ -762,6 +947,8 @@ final class KeyboardViewController: UIInputViewController {
         updateSuggestions()
         if panelCreated { panel.recolor() }
         if translateCreated { translateView.recolor() }
+        if studioCreated { studio.recolor() }
+        configureToolsStrip()
     }
 
     private func pasteBackgroundImage() {
@@ -840,6 +1027,14 @@ final class KeyboardViewController: UIInputViewController {
 
     private func commit() {
         let had = !raw.isEmpty
+        // Chốt từ: nếu không phải tiếng Việt hợp lệ (deep, text, keep...) thì trả về chữ gõ thô
+        if had {
+            let fin = Telex.finalize(raw)
+            if fin != displayed {
+                lastEdit = Date()
+                outEdit(delete: displayed.count, insert: fin)
+            }
+        }
         raw = ""; displayed = ""
         if had || showingToast { updateSuggestions() }
     }
