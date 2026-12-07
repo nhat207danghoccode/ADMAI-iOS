@@ -14,7 +14,7 @@ enum Telex {
     private static let marked: Set<String> = ["ă", "â", "ê", "ô", "ơ", "ư"]
     private static let toneKeys: [String: Int] = ["s": 1, "f": 2, "r": 3, "x": 4, "j": 5]
 
-    private enum Tag { case none, standaloneW, byW, byWUA, oAfterU }
+    private enum Tag { case none, standaloneW, byW, byWUA, oAfterU, byDouble, noMerge }
     private struct Letter { var base: String; var upper: Bool; var tag: Tag = .none }
     private static func isVowel(_ s: String) -> Bool { rows[s] != nil }
 
@@ -82,18 +82,24 @@ enum Telex {
                         if lateW(&L) { continue }
                     }
                 }
+                // --- bấm thêm lần nữa để hủy dấu mũ: "aaa" -> "aa", "eee" -> "ee", "ooo" -> "oo", "ddd" -> "dd" ---
+                if last.tag == .byDouble, let orig = ["â": "a", "ê": "e", "ô": "o", "đ": "d"][last.base], orig == lc {
+                    L[L.count - 1] = Letter(base: orig, upper: last.upper)
+                    L.append(Letter(base: lc, upper: up, tag: .noMerge))
+                    continue
+                }
                 // --- dấu mũ / đ ---
                 var newBase: String?
                 switch (lc, last.base) {
-                case ("a", "a"): newBase = "â"
-                case ("e", "e"): newBase = "ê"
-                case ("o", "o"): newBase = "ô"
-                case ("d", "d"): newBase = "đ"
+                case ("a", "a") where last.tag != .noMerge: newBase = "â"
+                case ("e", "e") where last.tag != .noMerge: newBase = "ê"
+                case ("o", "o") where last.tag != .noMerge: newBase = "ô"
+                case ("d", "d") where last.tag != .noMerge: newBase = "đ"
                 case ("o", "ư") where last.tag == .byW:                    // "uwo" -> "ươ"
                     L.append(Letter(base: "ơ", upper: up, tag: .oAfterU)); continue
                 default: break
                 }
-                if let nb = newBase { L[L.count - 1].base = nb; continue }
+                if let nb = newBase { L[L.count - 1].base = nb; L[L.count - 1].tag = .byDouble; continue }
             }
 
             // w đứng một mình (đầu từ, sau phụ âm...) luôn ra "ư"
