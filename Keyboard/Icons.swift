@@ -9,6 +9,7 @@ enum IconName: String {
     case clipboard, star, copy, checkCircle, alertCircle
     case smile, omega, kaomoji, sticker, fontAa, translate, palette, sliders
     case close, swap, chevronDown, insert, append, clearCircle, recent, circle
+    case send, sparkle, gif, image, search, pencil, refresh, trash, undo, chevronLeft, paste
 }
 
 enum Icon {
@@ -149,7 +150,37 @@ enum Icon {
         .append: Spec(paths: ["M 4 6 H 20", "M 4 11 H 14", "M 17.5 13 V 21", "M 13.5 17 H 21.5"]),
         .clearCircle: Spec(paths: [circle(12, 12, 9), "M 9.5 9.5 L 14.5 14.5", "M 14.5 9.5 L 9.5 14.5"]),
         .recent: Spec(paths: [circle(12, 12, 9), "M 12 7 V 12 L 15.5 14"]),
-        .circle: Spec(paths: [circle(12, 12, 9)])
+        .circle: Spec(paths: [circle(12, 12, 9)]),
+        // --- Icon cho khung sticker / GIF ---
+        .send: Spec(paths: ["M 21 3 L 10 14", "M 21 3 L 14.5 21 L 10 14 L 3 9.5 Z"]),
+        .sparkle: Spec(paths: [
+            "M 11 3.5 C 11.8 9 14 11.2 19.5 12 C 14 12.8 11.8 15 11 20.5 C 10.2 15 8 12.8 2.5 12 C 8 11.2 10.2 9 11 3.5 Z",
+            "M 19 3 V 7", "M 17 5 H 21"
+        ]),
+        .gif: Spec(paths: [rrect(2.5, 5.5, 19, 13, 3.5), "M 10 9 L 15.5 12 L 10 15 Z"]),
+        .image: Spec(paths: [
+            rrect(3.5, 3.5, 17, 17, 3), circle(9, 9, 1.4),
+            "M 3.5 16 L 8.5 12 L 13 16 L 16 13.5 L 20.5 17"
+        ]),
+        .search: Spec(paths: [circle(10.5, 10.5, 6.5), "M 15.5 15.5 L 20.5 20.5"]),
+        .pencil: Spec(paths: [
+            "M 4 20 L 5 15.5 L 16.5 4 C 17.3 3.2 18.7 3.2 19.5 4 L 20 4.5 C 20.8 5.3 20.8 6.7 20 7.5 L 8.5 19 Z",
+            "M 14.5 6 L 18 9.5"
+        ]),
+        .refresh: Spec(paths: [
+            "M 20 12 C 20 7.6 16.4 4 12 4 C 9.2 4 6.8 5.4 5.4 7.5", "M 4 4 V 8 H 8",
+            "M 4 12 C 4 16.4 7.6 20 12 20 C 14.8 20 17.2 18.6 18.6 16.5", "M 20 20 V 16 H 16"
+        ]),
+        .trash: Spec(paths: [
+            "M 4 7 H 20", "M 9 7 V 4.5 H 15 V 7", "M 6.5 7 L 7.5 20 H 16.5 L 17.5 7",
+            "M 10 11 V 16", "M 14 11 V 16"
+        ]),
+        .undo: Spec(paths: ["M 9 7.5 L 4.5 12 L 9 16.5", "M 4.5 12 H 14.5 C 17.5 12 20 14.3 20 17.5"]),
+        .chevronLeft: Spec(paths: ["M 15 6 L 9 12 L 15 18"]),
+        .paste: Spec(paths: [
+            "M 8.5 5.5 H 7 C 5.9 5.5 5 6.4 5 7.5 V 19 C 5 20.1 5.9 21 7 21 H 17 C 18.1 21 19 20.1 19 19 V 7.5 C 19 6.4 18.1 5.5 17 5.5 H 15.5",
+            rrect(8.5, 3, 7, 4, 1.2), "M 12 11 V 17", "M 9.5 14.5 L 12 17 L 14.5 14.5"
+        ])
     ]
 }
 

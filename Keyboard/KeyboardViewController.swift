@@ -73,7 +73,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
 
     private let normalHeight: CGFloat = 276
     private let translateHeight: CGFloat = 352     // ô dịch thay thanh gợi ý nên cao hơn
-    private let studioHeight: CGFloat = 330        // khung tạo sticker / sticker mạng / vẽ cần chỗ rộng hơn
+    private let studioHeight: CGFloat = 376        // khung tạo GIF / GIF mạng / ảnh / vẽ cần chỗ rộng hơn
 
     // MARK: State
     private var raw = ""          // phím thô đang gõ (Telex)
@@ -102,6 +102,10 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     private let strip2 = SuggestionStrip()       // trang 2: tính năng sticker / vẽ
     private var barPage = 0
     private var barDragging = false
+    private var barSwitching = false          // cú vuốt hiện tại có đang đổi trang không
+    private var barStartX: CGFloat = 0
+    private var barStripOffset: CGFloat = 0
+    private var barLockedStrip: SuggestionStrip?
     private var barPan: UIPanGestureRecognizer?
     private var langChip: ChipButton?
     private var clipChip: ChipButton?
@@ -196,7 +200,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         let s = StickerStudio()
         s.isHidden = true
         s.onBack = { [weak self] in self?.hideStudio() }
-        s.onSend = { [weak self] image in self?.copyStickerImage(image) ?? "" }
+        s.onSend = { [weak self] media in self?.copyStickerMedia(media) ?? "" }
         s.onNeedText = { [weak self] in self?.studioText() ?? "" }
         s.hasAccess = { [weak self] in self?.hasFullAccess ?? false }
         root.addArrangedSubview(s)
@@ -260,6 +264,11 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         guard Date().timeIntervalSince(lastEdit) > 0.4, !raw.isEmpty else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         if !before.hasSuffix(displayed) {
+            // Ô chat (vd app web/React Native) có thể cập nhật ngữ cảnh trễ: nếu phần cuối ngữ cảnh chỉ là
+            // phần đầu của chữ đang gõ thì coi như đang trễ, đừng bỏ bộ đệm (nếu bỏ sẽ ra "dêpsêk"...).
+            let lagging = Date().timeIntervalSince(lastEdit) < 1.5 && displayed.count > 1 &&
+                (1..<displayed.count).contains { before.hasSuffix(String(displayed.prefix($0))) }
+            if lagging { return }
             raw = ""; displayed = ""
             updateSuggestions()
         }
@@ -363,12 +372,12 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     }
 
     private func configureToolsStrip() {
-        let items: [(String, StickerStudio.Mode)] = [
-            ("✨ Tạo sticker", .make), ("🌐 Sticker mạng", .net), ("✏️ Vẽ", .draw)
+        let items: [(String, IconName, StickerStudio.Mode)] = [
+            ("Tạo GIF", .sparkle, .make), ("GIF mạng", .gif, .net), ("Ảnh", .image, .photo), ("Vẽ", .pencil, .draw)
         ]
         let entries = items.map { item in
-            SuggestionStrip.Entry(title: item.0, icon: nil, tint: Theme.accent,
-                                  onTap: { [weak self] in self?.showStudio(item.1) },
+            SuggestionStrip.Entry(title: item.0, icon: item.1, tint: Theme.accent,
+                                  onTap: { [weak self] in self?.showStudio(item.2) },
                                   onDelete: nil)
         }
         strip2.setEntries(entries, resetScroll: false)
@@ -394,36 +403,70 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         let base: CGFloat = barPage == 0 ? 0 : -w
         switch g.state {
         case .began:
-            barDragging = true
+            // Thanh gợi ý đang dài (cuộn được): nó tự cuộn trước, chỉ đổi trang khi đã tới mép
+            // và vẫn kéo tiếp. Chạm ở bất kỳ đâu trong thanh đều kéo được.
+            let active = barPage == 0 ? strip : strip2
+            // Trang 1 lúc chưa gõ chỉ có chip thông báo: không cần cuộn, luôn dành cho đổi trang
+            let scrollable = (barPage != 0 || !raw.isEmpty) && active.contentSize.width > active.bounds.width + 1
+            let vx = g.velocity(in: clipView).x
+            let maxX = max(0, active.contentSize.width - active.bounds.width)
+            if scrollable {
+                let atStart = active.contentOffset.x <= 1
+                let atEnd = active.contentOffset.x >= maxX - 1
+                barSwitching = (vx < 0 && atEnd) || (vx > 0 && atStart)
+            } else {
+                barSwitching = true
+            }
+            barDragging = barSwitching
+            barStartX = g.translation(in: clipView).x
+            if barSwitching {
+                // Đang đổi trang thì thanh gợi ý đứng yên (không cuộn chồng lên)
+                barStripOffset = active.contentOffset.x
+                barLockedStrip = active
+                active.isScrollEnabled = false
+            }
         case .changed:
-            let x = min(0, max(-w, base + g.translation(in: clipView).x))
+            guard barSwitching else { return }
+            let x = min(0, max(-w, base + (g.translation(in: clipView).x - barStartX)))
             barTrack.transform = CGAffineTransform(translationX: x, y: 0)
         case .ended:
+            unlockBarStrip()
+            guard barSwitching else { barDragging = false; return }
             barDragging = false
-            let dx = g.translation(in: clipView).x
+            let dx = g.translation(in: clipView).x - barStartX
             let vx = g.velocity(in: clipView).x
             var target = barPage
             if dx < -22 || vx < -250 { target = 1 } else if dx > 22 || vx > 250 { target = 0 }
             if target != barPage { tick() }
             setBarPage(target, animated: true)
         case .cancelled, .failed:
+            unlockBarStrip()
             barDragging = false
-            setBarPage(barPage, animated: true)
+            if barSwitching { setBarPage(barPage, animated: true) }
         default:
             break
         }
     }
 
-    /// Chỉ nhận cú vuốt ngang. Nếu thanh gợi ý đang dài và cuộn được thì để nó tự cuộn
-    /// (muốn đổi trang thì vuốt từ các nút cố định hoặc bấm ✨ / ‹ Về).
+    private func unlockBarStrip() {
+        guard let s = barLockedStrip else { return }
+        s.isScrollEnabled = true
+        s.setContentOffset(CGPoint(x: barStripOffset, y: 0), animated: false)
+        barLockedStrip = nil
+    }
+
+    /// Nhận cú vuốt hơi nghiêng ngang ở BẤT KỲ vị trí nào trong thanh (kể cả trên nút, trên thanh gợi ý).
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard let p = g as? UIPanGestureRecognizer, p === barPan, let clipView = barView else { return true }
         let v = p.velocity(in: clipView)
-        guard abs(v.x) > abs(v.y) * 1.2 else { return false }
-        let active = barPage == 0 ? strip : strip2
-        let pt = active.convert(p.location(in: clipView), from: clipView)
-        if active.bounds.contains(pt), active.contentSize.width > active.bounds.width + 1 { return false }
-        return true
+        return abs(v.x) > abs(v.y)
+    }
+
+    /// Cho phép cú vuốt của thanh chạy song song với cuộn của thanh gợi ý (ai trúng thì làm, xem barPanned).
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        guard let p = g as? UIPanGestureRecognizer, p === barPan else { return false }
+        return other === strip.panGestureRecognizer || other === strip2.panGestureRecognizer
     }
 
     override func viewDidLayoutSubviews() {
@@ -458,7 +501,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
             if items.isEmpty {
                 let msg = hasFullAccess ? "VN Keyboard · Nhat2007" : "Bật Allow Full Access để tự lưu copy"
                 items.append(Suggestion(label: msg, text: "", addSpace: false, icon: .keyboard, onDelete: nil))
-                items.append(Suggestion(label: "✨ Sticker · Vẽ ›", text: "", addSpace: false, icon: nil, onDelete: nil,
+                items.append(Suggestion(label: "GIF · Ảnh · Vẽ ›", text: "", addSpace: false, icon: .sparkle, onDelete: nil,
                                         action: { [weak self] in self?.setBarPage(1, animated: true) }))
             }
         } else {
@@ -812,11 +855,12 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
             notify("Cần bật Allow Full Access để copy sticker", .alertCircle); return
         }
         let image = Library.renderSticker(sticker)
-        if let data = image.pngData() {
-            UIPasteboard.general.setData(data, forPasteboardType: "public.png")
-            notify("Đã copy sticker — giữ ô chat rồi bấm Dán", .checkCircle)
+        let frames = GifKit.frames(base: image, anim: StickerOptions.anim == .still ? .bounce : StickerOptions.anim,
+                                   bg: StickerOptions.background ?? .white, side: 320, count: 16)
+        if let data = GifKit.encode(frames, delay: GifKit.delay) {
+            notify(copyStickerMedia(.gif(data)), .checkCircle)
         } else {
-            notify("Không tạo được sticker", .alertCircle)
+            notify("Không tạo được GIF", .alertCircle)
         }
     }
 
@@ -849,13 +893,21 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         return String(line.suffix(80))
     }
 
-    /// iOS không cho bàn phím tự dán ảnh vào ô chat: copy PNG nền trong suốt, người dùng giữ ô chat → Dán.
-    private func copyStickerImage(_ image: UIImage) -> String {
+    /// iOS không cho bàn phím tự bấm gửi/dán vào ô chat của app khác: bấm Gửi là copy sẵn GIF vào clipboard,
+    /// người dùng chỉ cần chạm giữ ô chat → Dán (GIF vẫn động, không bị chuyển thành ảnh).
+    private func copyStickerMedia(_ media: StickerMedia) -> String {
         guard hasFullAccess else { return "Cần bật Allow Full Access để copy sticker" }
-        guard let data = image.pngData() else { return "Không tạo được sticker" }
-        UIPasteboard.general.setData(data, forPasteboardType: "public.png")
-        tick()
-        return "Đã copy! Giữ ô chat → Dán để gửi"
+        switch media {
+        case .gif(let data):
+            UIPasteboard.general.setItems([["com.compuserve.gif": data]])
+            tick()
+            return "Đã copy GIF! Giữ ô chat → Dán là gửi"
+        case .png(let image):
+            guard let data = image.pngData() else { return "Không tạo được sticker" }
+            UIPasteboard.general.setData(data, forPasteboardType: "public.png")
+            tick()
+            return "Đã copy ảnh! Giữ ô chat → Dán là gửi"
+        }
     }
 
     /// Đổi phông: chữ đang bôi đen, hoặc (nếu không bôi đen) dòng đang gõ trước con trỏ.

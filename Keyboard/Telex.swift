@@ -112,8 +112,9 @@ enum Telex {
     // MARK: - Nhận diện chữ không phải tiếng Việt (deepseek, keep, text, ...)
 
     /// Hiển thị khi đang gõ: nếu chuỗi phím không thể là một âm tiết tiếng Việt thì giữ nguyên chữ thô.
-    /// Ví dụ "deepseek" -> "deepseek" (không còn ra "dêpsêk").
-    static func convert(_ raw: String) -> String { resolve(raw, strict: false) }
+    /// Dùng kiểm tra chặt ngay khi đang gõ (âm tiết kết thúc c/ch/p/t chưa có dấu sắc/nặng thì chưa đổi),
+    /// nên gõ "deep" hiện đúng "deep" chứ không nháy qua "dêp", và "deepseek" không bao giờ bị biến thành "dêpsêk".
+    static func convert(_ raw: String) -> String { resolve(raw, strict: true) }
 
     /// Khi chốt từ (bấm cách, dấu câu, xuống dòng): kiểm tra chặt hơn.
     /// Âm tiết kết thúc bằng c, ch, p, t bắt buộc phải có dấu sắc hoặc nặng,
@@ -123,14 +124,18 @@ enum Telex {
     private static func resolve(_ raw: String, strict: Bool) -> String {
         let out = transform(raw)
         if out == raw { return out }
-        if englishWords.contains(raw.lowercased()) { return raw }
+        let low = raw.lowercased()
+        if englishWords.contains(low) { return raw }
+        // Đang gõ dở một từ tiếng Anh dài trong danh sách (vd "deeps" của "deepseek") thì giữ nguyên chữ thô
+        if low.count >= 4, englishWords.contains(where: { $0.count >= 6 && $0.hasPrefix(low) }) { return raw }
         return looksVietnamese(out, strict: strict) ? out : raw
     }
 
     /// Từ tiếng Anh ngắn mà vẫn trông giống âm tiết tiếng Việt sau khi chuyển Telex.
     private static let englishWords: Set<String> = [
         "does", "see", "seen", "seem", "teen", "been", "moon", "soon", "noon", "room",
-        "boom", "doom", "loom", "too", "tree", "bee", "deepseek"
+        "boom", "doom", "loom", "too", "tree", "bee", "deepseek", "deepseeks",
+        "coffee", "youtube", "zoom", "keep", "keeps", "deep", "feed", "need", "speed", "meet", "week"
     ]
 
     private static let initials: [String] = [
